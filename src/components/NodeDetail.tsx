@@ -16,7 +16,7 @@ import { PingConfig, PingSummaryLines, buildNodeProbeLines } from "@/components/
 import { RouteBadge, RouteStrip } from "@/components/RouteBadge"
 import { UnlockTable } from "@/components/UnlockBadges"
 import { convert, remaining, type Rates } from "@/lib/cost"
-import { DailyTrafficConfig, getTodayTrafficHours, summarizeTodayTraffic, useNodeTodayTraffic } from "@/lib/todayTraffic"
+import { DailyTrafficConfig, getTodayTrafficHours, summarizeTodayTraffic, useNodeTodayTraffic, withLiveTodayTraffic } from "@/lib/todayTraffic"
 import {
   axisTop, beijingDayStartMs, bytes, cfsmWindows, cycle, despike, quarters, rollingMean, cpuName, FOREVER, money, pair, nextTrafficReset, trafficResetLabel,
   RATE_FLOOR, reporting, sinceSeen, snugRateAxis, withGaps, type Spacing,
@@ -427,12 +427,21 @@ export function NodeDetail({
   })
   const dailyTraffic = useMemo(() => {
     if (!showTf || !dailyCfg.enabled) return null
-    if (canReuseHistoryForDaily && data) {
-      const nowMs = Date.now()
-      return summarizeTodayTraffic(data.rows, beijingDayStartMs(nowMs), nowMs)
+    const counters = {
+      monthTx: node.month_tx,
+      monthRx: node.month_rx,
+      totalTx: node.total_tx,
+      totalRx: node.total_rx,
     }
-    return fetchedDaily
-  }, [showTf, dailyCfg.enabled, canReuseHistoryForDaily, data, fetchedDaily])
+    const base =
+      canReuseHistoryForDaily && data
+        ? (() => {
+            const nowMs = Date.now()
+            return summarizeTodayTraffic(data.rows, beijingDayStartMs(nowMs), nowMs, counters)
+          })()
+        : fetchedDaily
+    return withLiveTodayTraffic(base, counters)
+  }, [showTf, dailyCfg.enabled, canReuseHistoryForDaily, data, fetchedDaily, node.month_tx, node.month_rx, node.total_tx, node.total_rx])
   const reset = nextTrafficReset(node.traffic_reset_day)
   const resetLabel = trafficResetLabel(node.traffic_reset_day)
   const worth = showPrice ? remaining(node, days) : null
@@ -555,7 +564,13 @@ export function NodeDetail({
               <Fact
                 label={t("当日出入站")}
                 value={
-                  <span data-tip={t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")}>
+                  <span
+                    data-tip={
+                      dailyTraffic?.mode === "exact"
+                        ? t("按北京时间 0 点起累计流量差值计算")
+                        : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
+                    }
+                  >
                     {dailyTraffic?.hasSamples ? `↑ ${bytes(dailyTraffic.up)} · ↓ ${bytes(dailyTraffic.down)}` : "—"}
                   </span>
                 }

@@ -27,7 +27,9 @@
   - `nextTrafficReset` 改为按固定 `UTC+8`（`BJ_OFFSET_MS = 8 * 3_600_000`）计算日期与剩余天数。
 - `src/lib/todayTraffic.ts`（新增）：
   - `getTodayTrafficHours`：根据北京时间 0 点起经过小时数选择 `[1, 6, 12, 24]` 档位，上限锁死 `24`（CFSM 后端对匿名访客请求 `hours > 24` 会返回 `401`）。
-  - `summarizeTodayTraffic`：对 `/api/history/all` 返回的 `net_out_speed` / `net_in_speed` 做梯形积分，跨日采样锚点仅提供时间基准，单段间隔上限 `10` 分钟，样本 `>= 5` 时按 `中位数 × 10` 做离群速率钳制。
+  - `summarizeTodayTraffic` 与 `withLiveTodayTraffic`：
+    - **精确累计差值模式（`mode: 'exact'`，配合 `rainsmen/CF-Server-Monitor` 后端 `src/utils/historyFields.js` 返回 `net_tx_monthly`、`net_rx_monthly`、`net_tx`、`net_rx`）**：优先使用周期累计计数器（全 0 或缺失时回退总累计计数器），跨 0 点支持 `<= 30` 分钟线性插值与重置归零识别，并与 WebSocket/快照实时计数器合并（保护 `/api/servers` 缓存滞后不误判重置）。
+    - **速率积分兜底模式（`mode: 'estimated'`，未更新后端时自动降级）**：对 `net_out_speed` / `net_in_speed` 做梯形积分（跨日锚点不跨天计入、单段上限 `10` 分钟、`中位数 × 10` 离群钳制），且上限不超过当前本周期出站/入站。
   - `DailyTrafficConfig` 与 `useNodeTodayTraffic`：基于 `IntersectionObserver` 视口懒加载、`MAX_CONCURRENCY = 4` 并发队列、`REFRESH_TTL_MS = 10` 分钟定时刷新（仅使用 `setTimeout`，禁止 `setInterval`）及 `visibilitychange` 后台暂停。
 - `src/components/NodeCard.tsx`：流量区域左列固定为上行/出站、右列固定为下行/入站，依次展示实时速率、`本周期出站`/`本周期入站`、`当日出站`/`当日入站`（含估算口径提示）。
 - `src/components/NodeDetail.tsx`：信息栏同步展示 `本周期出入站` 与 `当日出入站`（详情页所选时间范围已覆盖当日小时数时直接复用已拉取的 `data.rows`，不重复请求）。
@@ -144,13 +146,14 @@ git push origin main
   - `lossValueTone(loss)` & `formatLossValue(loss)`：控制右列顶部数值颜色与小数位数（当前 `loss.toFixed(1)%`）。
   - `ProbePairRow`：调整两列间距（`gap-x-3`）或色块高度（`className="h-2"`）。
 
-### 3.4 当日流量估算参数与节流
+### 3.4 当日流量统计参数与节流
 位于 `src/lib/todayTraffic.ts` 顶部常量：
 - `REFRESH_TTL_MS = 10 * 60_000`：正常刷新周期（10 分钟，可根据 Cloudflare D1 配额调大到 `15 * 60_000` 或 `30 * 60_000`）。
 - `ERROR_RETRY_MS = 60_000`：失败重试间隔（1 分钟）。
 - `MAX_CONCURRENCY = 4`：同时请求 `/api/history/all` 的最大并发数。
-- `MAX_SAMPLE_SPAN_MS = 10 * 60_000`：掉线空洞最大积分跨度。
-- `OUTLIER_SPEED_FACTOR = 10` / `OUTLIER_MIN_SAMPLES = 5`：离群尖峰钳制倍数与样本门槛。
+- `MIDNIGHT_INTERP_MAX_GAP_MS = 30 * 60_000`：精确差值模式下跨北京时间 0 点的最大线性插值间隔（超出则从当日首条样本起算）。
+- `RESET_DROP_RATIO = 0.8`：累计计数器回落低于上次值 `80%` 时视为周期/系统重置（避免将 `/api/servers` 约 2 分钟缓存滞后误判为重置）。
+- `MAX_SAMPLE_SPAN_MS = 10 * 60_000` / `OUTLIER_SPEED_FACTOR = 10` / `OUTLIER_MIN_SAMPLES = 5`：降级估算模式下的掉线空洞跨度上限与离群尖峰钳制参数。
 - `HISTORY_HOURS_STEPS = [1, 6, 12, 24]`：仅允许 CFSM 后端对匿名访客开放的档位（**切勿加入 `48`**，否则匿名用户会 401）。
 
 ### 3.5 详情页图表布局与双轴行为

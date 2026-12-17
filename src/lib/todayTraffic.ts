@@ -23,10 +23,23 @@ export interface TodayTrafficStat {
   down: number
   sampleCount: number
   hasSamples: boolean
+  mode: 'exact' | 'estimated'
+  counterKind?: 'monthly' | 'total'
+  lastCounterUp?: number
+  lastCounterDown?: number
+}
+
+export interface CurrentTrafficCounters {
+  monthTx?: number
+  monthRx?: number
+  totalTx?: number
+  totalRx?: number
 }
 
 const HOUR_MS = 3_600_000
 const MAX_SAMPLE_SPAN_MS = 10 * 60_000
+const MIDNIGHT_INTERP_MAX_GAP_MS = 30 * 60_000
+const RESET_DROP_RATIO = 0.8
 const OUTLIER_SPEED_FACTOR = 10
 const OUTLIER_MIN_SAMPLES = 5
 const REFRESH_TTL_MS = 10 * 60_000
@@ -45,6 +58,12 @@ function normalizeTsMs(raw: unknown): number {
   return n < 1e12 ? n * 1000 : n
 }
 
+function toNonNegativeNumber(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
 function robustSpeedCap(values: number[]): number {
   const positive = values.filter((v) => v > 0).sort((a, b) => a - b)
   if (positive.length < OUTLIER_MIN_SAMPLES) return Number.POSITIVE_INFINITY
@@ -53,21 +72,167 @@ function robustSpeedCap(values: number[]): number {
   return median > 0 ? median * OUTLIER_SPEED_FACTOR : Number.POSITIVE_INFINITY
 }
 
+type CounterPoint = { timeMs: number; value: number }
+
+function diffCounterSeries(
+  points: readonly CounterPoint[],
+  startMs: number,
+  endMs: number,
+): { delta: number; sampleCount: number; lastCounter: number } | null {
+  let before: CounterPoint | null = null
+  const inRange: CounterPoint[] = []
+
+  for (const pt of points) {
+    if (pt.timeMs > endMs) continue
+    if (pt.timeMs <= startMs) {
+      before = pt
+    } else {
+      inRange.push(pt)
+    }
+  }
+
+  if (inRange.length === 0) {
+    if (before && before.timeMs === startMs) {
+      return { delta: 0, sampleCount: 1, lastCounter: before.value }
+    }
+    return null
+  }
+
+  let delta = 0
+  const first = inRange[0]
+  if (before) {
+    if (before.timeMs === startMs) {
+      if (first.value >= before.value) {
+        delta += first.value - before.value
+      } else if (first.value < before.value * RESET_DROP_RATIO) {
+        delta += first.value
+      }
+    } else if (first.timeMs - before.timeMs <= MIDNIGHT_INTERP_MAX_GAP_MS) {
+      if (first.value >= before.value) {
+        const ratio = (startMs - before.timeMs) / (first.timeMs - before.timeMs)
+        const midnightVal = before.value + (first.value - before.value) * ratio
+        delta += Math.max(0, first.value - midnightVal)
+      } else if (first.value < before.value * RESET_DROP_RATIO) {
+        delta += first.value
+      }
+    }
+  }
+
+  for (let i = 1; i < inRange.length; i += 1) {
+    const prev = inRange[i - 1].value
+    const curr = inRange[i].value
+    if (curr >= prev) {
+      delta += curr - prev
+    } else if (curr < prev * RESET_DROP_RATIO) {
+      delta += curr
+    }
+  }
+
+  return {
+    delta,
+    sampleCount: inRange.length + (before && before.timeMs === startMs ? 1 : 0),
+    lastCounter: inRange[inRange.length - 1].value,
+  }
+}
+
+function applyLiveCounter(baseDelta: number, lastCounter: number | undefined, liveCounter: number | undefined): number {
+  if (lastCounter === undefined || liveCounter === undefined || !Number.isFinite(liveCounter) || liveCounter < 0) {
+    return baseDelta
+  }
+  if (liveCounter > lastCounter) return baseDelta + (liveCounter - lastCounter)
+  if (liveCounter < lastCounter * RESET_DROP_RATIO) return baseDelta + liveCounter
+  // Ignore small backward lag caused by `/api/servers` ~2 min cache behind `/api/history/all`.
+  return baseDelta
+}
+
+function clampToMonthlyCap(stat: TodayTrafficStat, current?: CurrentTrafficCounters): TodayTrafficStat {
+  if (!current) return stat
+  let up = stat.up
+  let down = stat.down
+  if (typeof current.monthTx === 'number' && Number.isFinite(current.monthTx) && current.monthTx > 0) {
+    up = Math.min(up, current.monthTx)
+  }
+  if (typeof current.monthRx === 'number' && Number.isFinite(current.monthRx) && current.monthRx > 0) {
+    down = Math.min(down, current.monthRx)
+  }
+  return up === stat.up && down === stat.down ? stat : { ...stat, up, down }
+}
+
 /**
- * Estimates today's outbound/inbound traffic from `/api/history/all` instantaneous
- * rate rows using trapezoidal integration and 10x median outlier clamping.
+ * Computes today's outbound/inbound traffic using cumulative counters returned by
+ * `/api/history/all` (`exact` mode), falling back to trapezoidal rate integration
+ * (`estimated` mode) when cumulative columns are absent on unpatched backends.
  */
 export function summarizeTodayTraffic(
   rows: readonly HistoryMetricRow[],
   startMs: number,
   endMs: number,
+  current?: CurrentTrafficCounters,
 ): TodayTrafficStat {
-  const stat: TodayTrafficStat = { up: 0, down: 0, sampleCount: 0, hasSamples: false }
   const sorted = rows
     .map((row) => ({ row, timeMs: normalizeTsMs(row.timestamp) }))
     .filter(({ timeMs }) => Number.isFinite(timeMs) && timeMs <= endMs)
     .sort((a, b) => a.timeMs - b.timeMs)
 
+  const monthlyUpPts: CounterPoint[] = []
+  const monthlyDownPts: CounterPoint[] = []
+  const totalUpPts: CounterPoint[] = []
+  const totalDownPts: CounterPoint[] = []
+
+  for (const { row, timeMs } of sorted) {
+    const mtx = toNonNegativeNumber(row.net_tx_monthly)
+    const mrx = toNonNegativeNumber(row.net_rx_monthly)
+    const ttx = toNonNegativeNumber(row.net_tx)
+    const trx = toNonNegativeNumber(row.net_rx)
+    if (mtx !== null) monthlyUpPts.push({ timeMs, value: mtx })
+    if (mrx !== null) monthlyDownPts.push({ timeMs, value: mrx })
+    if (ttx !== null) totalUpPts.push({ timeMs, value: ttx })
+    if (trx !== null) totalDownPts.push({ timeMs, value: trx })
+  }
+
+  const hasMonthlyCols = monthlyUpPts.length > 0 || monthlyDownPts.length > 0
+  const hasTotalCols = totalUpPts.length > 0 || totalDownPts.length > 0
+  const monthlyHasPositive =
+    monthlyUpPts.some((p) => p.value > 0) ||
+    monthlyDownPts.some((p) => p.value > 0) ||
+    (current?.monthTx ?? 0) > 0 ||
+    (current?.monthRx ?? 0) > 0
+  const totalHasPositive =
+    totalUpPts.some((p) => p.value > 0) ||
+    totalDownPts.some((p) => p.value > 0) ||
+    (current?.totalTx ?? 0) > 0 ||
+    (current?.totalRx ?? 0) > 0
+
+  const counterKind: 'monthly' | 'total' | null =
+    hasMonthlyCols && (monthlyHasPositive || !totalHasPositive)
+      ? 'monthly'
+      : hasTotalCols
+        ? 'total'
+        : null
+
+  if (counterKind !== null) {
+    const upPts = counterKind === 'monthly' ? monthlyUpPts : totalUpPts
+    const downPts = counterKind === 'monthly' ? monthlyDownPts : totalDownPts
+    const upRes = diffCounterSeries(upPts, startMs, endMs)
+    const downRes = diffCounterSeries(downPts, startMs, endMs)
+
+    if (upRes || downRes) {
+      return {
+        up: upRes?.delta ?? 0,
+        down: downRes?.delta ?? 0,
+        sampleCount: Math.max(upRes?.sampleCount ?? 0, downRes?.sampleCount ?? 0),
+        hasSamples: true,
+        mode: 'exact',
+        counterKind,
+        lastCounterUp: upRes?.lastCounter,
+        lastCounterDown: downRes?.lastCounter,
+      }
+    }
+
+    return { up: 0, down: 0, sampleCount: 0, hasSamples: false, mode: 'exact', counterKind }
+  }
+
+  const stat: TodayTrafficStat = { up: 0, down: 0, sampleCount: 0, hasSamples: false, mode: 'estimated' }
   const rawUp = (r: HistoryMetricRow) => (Number.isFinite(Number(r.net_out_speed)) ? Math.max(0, Number(r.net_out_speed)) : 0)
   const rawDown = (r: HistoryMetricRow) => (Number.isFinite(Number(r.net_in_speed)) ? Math.max(0, Number(r.net_in_speed)) : 0)
 
@@ -109,7 +274,28 @@ export function summarizeTodayTraffic(
     prevDown = down
   }
 
-  return stat
+  return clampToMonthlyCap(stat, current)
+}
+
+/**
+ * Merges live WebSocket/snapshot counters onto a cached daily traffic baseline
+ * while protecting against `/api/servers` ~2-minute cache lag.
+ */
+export function withLiveTodayTraffic(
+  stat: TodayTrafficStat | null,
+  current: CurrentTrafficCounters,
+): TodayTrafficStat | null {
+  if (!stat || !stat.hasSamples) return stat
+  if (stat.mode === 'exact') {
+    const liveUp = stat.counterKind === 'total' ? current.totalTx : current.monthTx
+    const liveDown = stat.counterKind === 'total' ? current.totalRx : current.monthRx
+    return {
+      ...stat,
+      up: applyLiveCounter(stat.up, stat.lastCounterUp, liveUp),
+      down: applyLiveCounter(stat.down, stat.lastCounterDown, liveDown),
+    }
+  }
+  return clampToMonthlyCap(stat, current)
 }
 
 type CacheEntry = {

@@ -104,6 +104,7 @@ const en: Record<string, string> = {
   "当日入站": "Today in",
   "当日出入站": "Today out / in",
   "按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）": "Estimated by integrating rate samples since 00:00 Beijing Time (updated every 10 min)",
+  "按北京时间 0 点起累计流量差值计算": "Calculated from cumulative traffic counter diff since 00:00 Beijing Time",
   "显示当日流量估算": "Show daily traffic estimate",
   "网速": "Speed",
   "网络": "Network",

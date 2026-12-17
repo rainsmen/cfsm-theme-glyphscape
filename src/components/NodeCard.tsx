@@ -17,7 +17,7 @@ import { getPublicAssetUrl } from "@/lib/cfsmConfig"
 import { t } from "@/lib/i18n"
 import { osIconFile } from "@/lib/osIcon"
 import { openInNewTab } from "@/lib/route"
-import { DailyTrafficConfig, useNodeTodayTraffic } from "@/lib/todayTraffic"
+import { DailyTrafficConfig, useNodeTodayTraffic, withLiveTodayTraffic } from "@/lib/todayTraffic"
 import { cn } from "@/lib/utils"
 
 export function monthUsage(node: Node): number {
@@ -267,13 +267,27 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
   const status = statusOf(node)
   const cardRef = useRef<HTMLDivElement>(null)
   const dailyCfg = useContext(DailyTrafficConfig)
-  const dailyTraffic = useNodeTodayTraffic({
+  const rawDailyTraffic = useNodeTodayTraffic({
     rawId: node.rawId,
     apiBase: node.apiBase,
     enabled: showTf && dailyCfg.enabled && deployed(node),
     turnstileEnabled: dailyCfg.turnstileEnabled,
     cardRef,
   })
+  const dailyTraffic = useMemo(
+    () =>
+      withLiveTodayTraffic(rawDailyTraffic, {
+        monthTx: node.month_tx,
+        monthRx: node.month_rx,
+        totalTx: node.total_tx,
+        totalRx: node.total_rx,
+      }),
+    [rawDailyTraffic, node.month_tx, node.month_rx, node.total_tx, node.total_rx],
+  )
+  const dailyTip =
+    dailyTraffic?.mode === "exact"
+      ? t("按北京时间 0 点起累计流量差值计算")
+      : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
 
   return (
     <Card
@@ -380,14 +394,14 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
                   <>
                     <span
                       className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
-                      data-tip={t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")}
+                      data-tip={dailyTip}
                     >
                       <OutIcon className="size-3 shrink-0" />
                       <span className="truncate">{t("当日出站")} {dailyTraffic?.hasSamples ? bytes(dailyTraffic.up) : "—"}</span>
                     </span>
                     <span
                       className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
-                      data-tip={t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")}
+                      data-tip={dailyTip}
                     >
                       <InIcon className="size-3 shrink-0" />
                       <span className="truncate">{t("当日入站")} {dailyTraffic?.hasSamples ? bytes(dailyTraffic.down) : "—"}</span>
