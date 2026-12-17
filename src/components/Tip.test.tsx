@@ -33,10 +33,10 @@ describe("page hints", () => {
 
   it("ties the hint to the element as its description", () => {
     const { hinted, hover, box, done } = mount()
-    const el = hinted("2027-01-09 (UTC)")
+    const el = hinted("2027-01-09 (北京时间)")
     hover(el)
     expect(box().hidden).toBe(false)
-    expect(box().textContent).toBe("2027-01-09 (UTC)")
+    expect(box().textContent).toBe("2027-01-09 (北京时间)")
     expect(el.getAttribute("aria-describedby")).toBe("page-tip")
     window.dispatchEvent(new Event("pointerdown"))
     expect(box().hidden).toBe(true)
@@ -46,7 +46,7 @@ describe("page hints", () => {
 
   it("does not describe an element with the label it already has, so it is not read twice", () => {
     const { hinted, hover, box, done } = mount()
-    const el = hinted("29 天后重置 · 2027-01-09 (UTC)", "29 天后重置 · 2027-01-09 (UTC)")
+    const el = hinted("29 天后重置 · 2027-01-09 (北京时间)", "29 天后重置 · 2027-01-09 (北京时间)")
     el.setAttribute("aria-describedby", "own-note")
     hover(el)
     expect(box().hidden).toBe(false)

@@ -61,7 +61,7 @@ describe("NodeTable traffic column", () => {
     const { host, rows, done } = draw([raw("a")])
     expect(host.textContent).toContain("本期流量")
     expect(rows[0].querySelector('[data-cell="traffic"]')?.textContent).toContain("29 天后重置")
-    expect(rows[0].querySelector('[data-cell="traffic"] [data-tip]')?.getAttribute("data-tip")).toBe("2027-01-09 (UTC)")
+    expect(rows[0].querySelector('[data-cell="traffic"] [data-tip]')?.getAttribute("data-tip")).toBe("2027-01-09 (北京时间)")
     expect(host.querySelector("[title]")).toBeNull()
     done()
   })

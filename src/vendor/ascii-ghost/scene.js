@@ -1267,8 +1267,8 @@ export function mount(canvas, opts = {}) {
     if (draw) drawScene(time);
   }
   function frame(now) {
-    // rAF timestamps can land just before the last one; never step backwards
-    const dt = clamp((now - lastNow) / 1000, 0, 0.05) * (reducedMotion.matches ? 0.2 : 1);
+    // Keep ghost motion at normal speed regardless of system reduced-motion.
+    const dt = clamp((now - lastNow) / 1000, 0, 0.05);
     lastNow = now;
     const t0 = performance.now();
     advance(dt);

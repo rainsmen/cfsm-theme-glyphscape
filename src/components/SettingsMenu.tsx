@@ -559,6 +559,7 @@ export function SettingsMenu({
               ["show_toolbar", tk("显示搜索与排序")],
               ["show_price", tk("显示节点价格与剩余")],
               ["show_cost", tk("显示总览月均支出")],
+              ["show_daily_traffic", tk("显示当日流量估算")],
             ])}
             <Item i={row++}>
               <Segmented

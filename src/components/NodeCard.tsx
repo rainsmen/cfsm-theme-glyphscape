@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react"
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { BackIcon, InIcon, OutIcon, TagIcon } from "@/components/icons"
 
 import { Badge } from "@/components/ui/badge"
@@ -17,6 +17,7 @@ import { getPublicAssetUrl } from "@/lib/cfsmConfig"
 import { t } from "@/lib/i18n"
 import { osIconFile } from "@/lib/osIcon"
 import { openInNewTab } from "@/lib/route"
+import { DailyTrafficConfig, useNodeTodayTraffic } from "@/lib/todayTraffic"
 import { cn } from "@/lib/utils"
 
 export function monthUsage(node: Node): number {
@@ -264,9 +265,19 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
   )
   const offline = !node.online && deployed(node)
   const status = statusOf(node)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const dailyCfg = useContext(DailyTrafficConfig)
+  const dailyTraffic = useNodeTodayTraffic({
+    rawId: node.rawId,
+    apiBase: node.apiBase,
+    enabled: showTf && dailyCfg.enabled && deployed(node),
+    turnstileEnabled: dailyCfg.turnstileEnabled,
+    cardRef,
+  })
 
   return (
     <Card
+      ref={cardRef}
       onClick={(e) => openInNewTab(e, node.id) || onOpen(node.id)}
       onAuxClick={(e) => openInNewTab(e, node.id)}
       // A middle press would otherwise start the browser's autoscroll.
@@ -348,21 +359,54 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
 
           <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-4 text-xs">
             <span className="tnum inline-flex items-center gap-1.5">
-              <InIcon className="size-3 text-muted-foreground" />
-              {m ? rate(m.net_rx) : "—"}
-            </span>
-            <span className="tnum inline-flex items-center gap-1.5">
-              <OutIcon className="size-3 text-muted-foreground" />
+              <OutIcon className="size-3 shrink-0 text-tx" />
               {m ? rate(m.net_tx) : "—"}
             </span>
-            <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
-              <InIcon className="size-3" />
-              {t("累计")} {bytes(node.total_rx)}
+            <span className="tnum inline-flex items-center gap-1.5">
+              <InIcon className="size-3 shrink-0 text-rx" />
+              {m ? rate(m.net_rx) : "—"}
             </span>
-            <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
-              <OutIcon className="size-3" />
-              {t("累计")} {bytes(node.total_tx)}
-            </span>
+            {showTf ? (
+              <>
+                <span className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                  <OutIcon className="size-3 shrink-0" />
+                  <span className="truncate">{t("本周期出站")} {bytes(node.month_tx)}</span>
+                </span>
+                <span className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                  <InIcon className="size-3 shrink-0" />
+                  <span className="truncate">{t("本周期入站")} {bytes(node.month_rx)}</span>
+                </span>
+                {dailyCfg.enabled && (
+                  <>
+                    <span
+                      className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
+                      data-tip={t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")}
+                    >
+                      <OutIcon className="size-3 shrink-0" />
+                      <span className="truncate">{t("当日出站")} {dailyTraffic?.hasSamples ? bytes(dailyTraffic.up) : "—"}</span>
+                    </span>
+                    <span
+                      className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
+                      data-tip={t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")}
+                    >
+                      <InIcon className="size-3 shrink-0" />
+                      <span className="truncate">{t("当日入站")} {dailyTraffic?.hasSamples ? bytes(dailyTraffic.down) : "—"}</span>
+                    </span>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
+                  <OutIcon className="size-3 shrink-0" />
+                  {t("累计")} {bytes(node.total_tx)}
+                </span>
+                <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
+                  <InIcon className="size-3 shrink-0" />
+                  {t("累计")} {bytes(node.total_rx)}
+                </span>
+              </>
+            )}
           </div>
           {node.unlock && <UnlockStrip info={node.unlock} className="mt-2.5" />}
           <CardPing node={node} onOpen={onOpen} />

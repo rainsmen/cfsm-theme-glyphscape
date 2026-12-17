@@ -158,7 +158,7 @@ export function NodeList({ nodes, groups, ungrouped, group, shown, counts, filte
       ) : (
         <div
           className={cn(
-            "grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
+            "grid gap-4 sm:grid-cols-2 lg:grid-cols-3",
             emptyMode === "compact" ? "items-start" : "items-stretch",
           )}
           onPointerEnter={onPrefetch}

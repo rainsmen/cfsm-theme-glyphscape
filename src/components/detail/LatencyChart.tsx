@@ -1,7 +1,7 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useState } from "react"
 import { createPortal } from "react-dom"
 
-import { clockFor } from "@/lib/format"
+import { axisTop, clockFor, quarters } from "@/lib/format"
 import { t } from "@/lib/i18n"
 import { axisWidth, CHART_MARGIN, isDense, niceAxis, PALETTE, pct, RING, timeAxis } from "./chart"
 import { Plot, type Row, type Series, type ValueAxis } from "./Plot"
@@ -22,12 +22,14 @@ export type PingRow = { ts: number } & Record<string, number | [number, number] 
  * bucket that most needed explaining said nothing. A probe with no sample in
  * the bucket at all -- one slower than the bucket -- is a dash.
  */
-function figure(row: Row, key: string): string {
+function figure(row: Row, key: string, showLoss: boolean): string {
   const id = key.slice(1)
   const v = row[key]
   if (typeof v !== "number") return row[`t${id}`] === null ? t("超时") : "—"
-  const loss = Number(row[`l${id}`] ?? 0)
-  return `${v < 1 ? "<1" : Math.round(v)} ms${loss > 0 ? ` · ${t("丢")} ${pct(loss)}` : ""}`
+  const rawLoss = row[`l${id}`]
+  const loss = typeof rawLoss === "number" ? rawLoss : 0
+  const showLossText = showLoss ? typeof rawLoss === "number" || loss > 0 : loss > 0
+  return `${v < 1 ? "<1" : Math.round(v)} ms${showLossText ? ` · ${t("丢")} ${pct(loss % 1 ? loss.toFixed(1) : loss)}` : ""}`
 }
 
 // With a space, as every other figure on the page prints its unit.
@@ -63,7 +65,7 @@ function within(rows: PingRow[], [from, to]: Range): PingRow[] {
  * the plot's top corner, they covered the highest line.
  */
 export const LatencyChart = memo(function LatencyChart({
-  rows, window, plot, narrow, probes, order, style, spread, smooth, hours, controls,
+  rows, window, plot, narrow, probes, order, style, spread, smooth, showLoss = true, hours, controls,
 }: {
   rows: PingRow[]
   window: [number, number]
@@ -74,6 +76,7 @@ export const LatencyChart = memo(function LatencyChart({
   style: (id: number) => (typeof PALETTE)[number]
   spread: boolean
   smooth: boolean
+  showLoss?: boolean
   hours: number
   controls: HTMLElement | null
 }) {
@@ -157,6 +160,33 @@ export const LatencyChart = memo(function LatencyChart({
     // two tabs' plots begin at the same x.
     return { ...nice, format: msTick, width: axisWidth(narrow), scale: spread ? "sqrt" : "linear" } as ValueAxis
   }, [drawn, probes, smooth, spread, narrow])
+
+  const rightAxis = useMemo((): ValueAxis | undefined => {
+    if (!showLoss) return undefined
+    let maxLoss = 0
+    for (const r of drawn) {
+      for (const p of probes) {
+        const v = r[`l${p.id}`]
+        if (typeof v === "number" && Number.isFinite(v)) {
+          maxLoss = Math.max(maxLoss, v)
+        }
+      }
+    }
+    const domainTop =
+      maxLoss <= 10 ? 10 : maxLoss <= 20 ? 20 : Math.min(100, axisTop(maxLoss, 4, 100))
+    const ticks =
+      domainTop === 10
+        ? [0, 5, 10]
+        : domainTop === 20
+          ? [0, 5, 10, 15, 20]
+          : quarters(domainTop)
+    return {
+      domain: [0, domainTop],
+      ticks,
+      format: (v) => pct(v),
+      width: narrow ? 36 : 44,
+    }
+  }, [showLoss, drawn, probes, narrow])
   // Where a dash would break into confetti, the probes are told apart by
   // colour alone. Judged on the whole window, so zooming does not restyle the
   // lines and their chips beneath.
@@ -185,7 +215,20 @@ export const LatencyChart = memo(function LatencyChart({
       connect: true,
     })),
     ...(dense ? probes.map((p): Series => ({ kind: "line", key: `m${p.id}`, stroke: style(p.id).stroke, width: 2, connect: true, active: false })) : []),
-  ], [probes, smooth, dense, style])
+    ...(showLoss
+      ? probes.map((p): Series => ({
+          kind: "line",
+          key: `l${p.id}`,
+          axis: "right",
+          stroke: style(p.id).stroke,
+          dash: "3 3",
+          opacity: 0.55,
+          width: 1.25,
+          connect: true,
+          active: false,
+        }))
+      : []),
+  ], [probes, smooth, dense, showLoss, style])
 
   // The hovered bucket: its time, then each probe in the order of the chips.
   const names = useMemo(() => new Map(probes.map((p) => [p.id, p.name])), [probes])
@@ -199,16 +242,22 @@ export const LatencyChart = memo(function LatencyChart({
           if (name === undefined) return null
           return (
             <div key={key} className="whitespace-nowrap" style={{ color: style(id).stroke }}>
-              {name} <span className="text-foreground">{figure(row, key)}</span>
+              {name} <span className="text-foreground">{figure(row, key, showLoss)}</span>
             </div>
           )
         })}
       </>
     ),
-    [clock, keys, names, style],
+    [clock, keys, names, style, showLoss],
   )
 
-  const inset = useMemo(() => ({ left: CHART_MARGIN.left + axisWidth(narrow), right: CHART_MARGIN.right }), [narrow])
+  const inset = useMemo(
+    () => ({
+      left: CHART_MARGIN.left + axisWidth(narrow),
+      right: rightAxis ? rightAxis.width + 6 : CHART_MARGIN.right,
+    }),
+    [narrow, rightAxis],
+  )
 
   return (
     <div
@@ -239,7 +288,7 @@ export const LatencyChart = memo(function LatencyChart({
           controls,
         )}
       <div className="min-h-0 flex-1 text-muted-foreground">
-        <Plot rows={drawn} time={time} value={yAxis} series={series} tip={tip} label={t("网络延迟")} />
+        <Plot rows={drawn} time={time} value={yAxis} rightAxis={rightAxis} series={series} tip={tip} label={t("延迟与丢包")} />
       </div>
       {/* Drag either handle, or the window between them, to zoom into a
           stretch of the trend. Left off a phone, where a handle small enough

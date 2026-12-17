@@ -35,6 +35,7 @@ import { useRates } from "@/lib/rates"
 import { buildHashUrl, type DetailTab } from "@/lib/route"
 import { sceneIcon, sceneOff } from "@/lib/sceneIcons"
 import { resolveCustomSiteLogo, syncDocumentFavicon } from "@/lib/siteLogo"
+import { DailyTrafficConfig } from "@/lib/todayTraffic"
 import { cn } from "@/lib/utils"
 import type { SiteConfig } from "@/types/cfsm"
 
@@ -80,7 +81,7 @@ function removeStored(key: string) {
 }
 
 function revealCharts(smooth: boolean) {
-  const area = document.getElementById("node-charts")
+  const area = document.getElementById("node-latency-chart") || document.getElementById("node-charts")
   if (!area) return false
   const top = area.getBoundingClientRect().top
   if (top > innerHeight * 0.45) area.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "instant" })
@@ -180,7 +181,7 @@ function useNodeRoute() {
     if (next.charts && !revealCharts(false)) revealChartsSoon()
     const target =
       next.focus === "title"
-        ? (next.charts && document.getElementById("node-tab-latency")) || document.querySelector<HTMLElement>("h1")
+        ? (next.charts && (document.getElementById("node-latency-chart") || document.getElementById("node-tab-detail"))) || document.querySelector<HTMLElement>("h1")
         : next.focus === null
           ? null
           : document.querySelector<HTMLElement>(`[data-node="${CSS.escape(next.focus)}"]`)
@@ -572,9 +573,17 @@ export default function App() {
   const Detail = detailReady ?? LazyDetail
   const notice = config.notice.trim()
   const adminUrl = getAdminEntryUrl(getApiBases()[0])
+  const dailyTrafficSettings = useMemo(
+    () => ({
+      enabled: config.show_daily_traffic,
+      turnstileEnabled: Boolean(primaryConfig?.turnstile_enabled),
+    }),
+    [config.show_daily_traffic, primaryConfig?.turnstile_enabled],
+  )
 
   return (
     <PingConfig value={pingSettings}>
+      <DailyTrafficConfig value={dailyTrafficSettings}>
       <div className="flex min-h-svh flex-col">
         <TipLayer />
         <WsTimeoutModal
@@ -734,8 +743,8 @@ export default function App() {
                   </div>
                 )
               ) : !nodes ? (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {[0, 1, 2, 3].map((i) => (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {[0, 1, 2].map((i) => (
                     <Skeleton key={i} className="h-72" />
                   ))}
                 </div>
@@ -787,6 +796,7 @@ export default function App() {
           </p>
         </footer>
       </div>
+      </DailyTrafficConfig>
     </PingConfig>
   )
 }

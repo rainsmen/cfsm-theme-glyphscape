@@ -48,8 +48,11 @@ export type ProbeLine = {
   loss: number | null | undefined
   slots: (number | null | undefined)[]
   slotTimes: (number | undefined)[]
+  lossSlots?: (number | null | undefined)[]
+  lossSlotTimes?: (number | undefined)[]
   /** Real chronological samples (from backend 2h window or live WS accumulation), excluding hidden probes. */
   series: ProbeSeriesPoint[]
+  lossSeries?: ProbeSeriesPoint[]
   typical: number | null
 }
 
@@ -195,8 +198,9 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
   const allowWindowBlocks = node.sysConfig?.show_three_net_details !== false
   const server = node.cfsmServer
   const rawPingWindow = Array.isArray(node.cfsmPing) ? node.cfsmPing : []
+  const rawLossWindow = Array.isArray(node.cfsmLoss) ? node.cfsmLoss : []
   const pingWindow = allowWindowBlocks ? rawPingWindow : []
-  const lossWindow = allowWindowBlocks && Array.isArray(node.cfsmLoss) ? node.cfsmLoss : []
+  const lossWindow = allowWindowBlocks ? rawLossWindow : []
 
   const selected = selectProbes(node, wanted)
   if (!selected.length) return []
@@ -209,6 +213,8 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
 
     let slots: (number | null | undefined)[] = []
     let slotTimes: (number | undefined)[] = []
+    let lossSlots: (number | null | undefined)[] = []
+    let lossSlotTimes: (number | undefined)[] = []
 
     if (allowWindowBlocks && c.windowKey && pingWindow.length > 0) {
       const slice = pingWindow.slice(-20)
@@ -218,6 +224,19 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
         ...slice.map((pt) => toMetricNumber(pt[c.windowKey!])),
       ]
       slotTimes = [
+        ...Array<undefined>(pad).fill(undefined),
+        ...slice.map((pt) => (Number.isFinite(pt.ts) ? Number(pt.ts) : undefined)),
+      ]
+    }
+
+    if (allowWindowBlocks && c.windowKey && lossWindow.length > 0) {
+      const slice = lossWindow.slice(-20)
+      const pad = Math.max(0, 20 - slice.length)
+      lossSlots = [
+        ...Array<undefined>(pad).fill(undefined),
+        ...slice.map((pt) => toMetricNumber(pt[c.windowKey!])),
+      ]
+      lossSlotTimes = [
         ...Array<undefined>(pad).fill(undefined),
         ...slice.map((pt) => (Number.isFinite(pt.ts) ? Number(pt.ts) : undefined)),
       ]
@@ -233,6 +252,18 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
         series.push({ ts: rawTs < 1e12 ? rawTs * 1000 : rawTs, value: val })
       }
       series.sort((a, b) => a.ts - b.ts)
+    }
+
+    const lossSeries: ProbeSeriesPoint[] = []
+    if (c.windowKey && rawLossWindow.length > 0) {
+      for (const pt of rawLossWindow) {
+        const val = toMetricNumber(pt[c.windowKey])
+        if (val === undefined) continue
+        const rawTs = Number(pt.ts)
+        if (!Number.isFinite(rawTs) || rawTs <= 0) continue
+        lossSeries.push({ ts: rawTs < 1e12 ? rawTs * 1000 : rawTs, value: val })
+      }
+      lossSeries.sort((a, b) => a.ts - b.ts)
     }
 
     // Determine latest reading (prefer explicit livePing when not false/undefined, else last window point)
@@ -262,7 +293,10 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
       loss,
       slots,
       slotTimes,
+      lossSlots,
+      lossSlotTimes,
       series,
+      lossSeries,
       typical: median(answered),
     }
   })
@@ -317,6 +351,28 @@ function lossTone(loss: number): string {
   if (loss >= 10) return "text-hot"
   if (loss >= 3) return "text-warn"
   return "text-muted-foreground"
+}
+
+function lossValueTone(loss: number | null | undefined): string {
+  if (loss === undefined) return "text-muted-foreground"
+  if (loss === null || loss >= 10) return "text-hot"
+  if (loss >= 3) return "text-orange-500 dark:text-orange-400"
+  if (loss > 0) return "text-warn"
+  return "[color:color-mix(in_srgb,var(--online)_80%,var(--foreground))]"
+}
+
+function lossShade(v: number | null | undefined): string {
+  if (v === undefined) return "bg-foreground/10"
+  if (v === null || v >= 10) return "bg-hot/85"
+  if (v >= 3) return "bg-orange-500/80"
+  if (v > 0) return "bg-warn/80"
+  return "bg-online/75"
+}
+
+function formatLossValue(loss: number | null | undefined): string {
+  if (loss === undefined) return "—"
+  if (loss === null) return t("超时")
+  return loss >= 100 ? "100%" : `${loss.toFixed(1)}%`
 }
 
 const ms = (v: number | null | undefined, tight = false) =>
@@ -663,9 +719,9 @@ const FOOTER_MIN_H = 84
  */
 export function pingBlockHeight(style: PingStyle, layout: PingLayout, lines: number): number {
   const n = Math.max(1, lines)
+  if (style === "blocks") return n * (ROW_H + 4 + 8) + (n - 1) * 8
   const rows = layout === "grid" && n > 1 ? Math.ceil(n / 2) : n
   if (style === "chart") return rows * ROW_H + (rows - 1) * 4 + 6 + 52 + 4 + 15
-  if (style === "blocks" && layout === "grid" && n > 1) return rows * (ROW_H + 4 + 8) + (rows - 1) * 8
   return rows * ROW_H + (rows - 1) * 6
 }
 
@@ -822,25 +878,24 @@ function PingSkeleton({ lines, style, layout, routes }: { lines: number; style: 
   )
   let body
   if (style === "blocks") {
-    body = grid ? (
-      <div className={cn(GRID_CLS, "gap-y-2")}>
+    body = (
+      <div className="space-y-2">
         {rows.map((i) => (
-          <div key={i} className="min-w-0 space-y-1">
-            <div className="flex min-h-[1.125rem] items-center justify-between gap-1.5">
-              <GhostLabel />
-              <GhostValue />
+          <div key={i} className="grid grid-cols-2 gap-x-3 text-xs">
+            <div className="min-w-0 space-y-1">
+              <div className="flex min-h-[1.125rem] items-center justify-between gap-1.5">
+                <GhostLabel />
+                <GhostValue />
+              </div>
+              <GhostBlocks className="h-2" />
             </div>
-            <GhostBlocks className="h-2" />
-          </div>
-        ))}
-      </div>
-    ) : (
-      <div className="space-y-1.5">
-        {rows.map((i) => (
-          <div key={i} className="grid min-h-[1.125rem] grid-cols-[4.25rem_minmax(0,1fr)_5.25rem] items-center gap-2">
-            <GhostLabel />
-            <GhostBlocks className="h-2.5" />
-            <span className="text-right"><GhostValue /></span>
+            <div className="min-w-0 space-y-1">
+              <div className="flex min-h-[1.125rem] items-center justify-between gap-1.5">
+                <GhostLabel />
+                <GhostValue />
+              </div>
+              <GhostBlocks className="h-2" />
+            </div>
           </div>
         ))}
       </div>
@@ -913,31 +968,42 @@ function EmptyPingSlot({ node, mode, ghostLines, style, layout }: {
 }
 
 export function alignProbeLineForBlocks(line: ProbeLine, lastSeenSec: number): ProbeLine {
-  if (line.slots.length > 0) return line
-  if (line.series.length > 0) {
-    const slice = line.series.slice(-20)
-    const pad = Math.max(0, 20 - slice.length)
-    const slots: (number | null | undefined)[] = [
-      ...Array<undefined>(pad).fill(undefined),
-      ...slice.map((pt) => pt.value),
-    ]
-    const slotTimes: (number | undefined)[] = [
-      ...Array<undefined>(pad).fill(undefined),
-      ...slice.map((pt) => pt.ts),
-    ]
-    const answered = slice.map((pt) => pt.value).filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+  const alignSeries = (series: ProbeSeriesPoint[] | undefined, fallbackVal: number | null | undefined) => {
+    if (series && series.length > 0) {
+      const slice = series.slice(-20)
+      const pad = Math.max(0, 20 - slice.length)
+      return {
+        slots: [...Array<undefined>(pad).fill(undefined), ...slice.map((pt) => pt.value)],
+        slotTimes: [...Array<undefined>(pad).fill(undefined), ...slice.map((pt) => pt.ts)],
+      }
+    }
     return {
-      ...line,
-      slots,
-      slotTimes,
-      typical: median(answered),
+      slots: [...Array<undefined>(19).fill(undefined), fallbackVal],
+      slotTimes: [...Array<undefined>(19).fill(undefined), lastSeenSec > 0 ? lastSeenSec * 1000 : undefined],
     }
   }
+
+  const lossAligned =
+    line.lossSlots && line.lossSlots.length > 0
+      ? { slots: line.lossSlots, slotTimes: line.lossSlotTimes ?? line.slotTimes }
+      : alignSeries(line.lossSeries, line.loss)
+
+  if (line.slots.length > 0) {
+    return {
+      ...line,
+      lossSlots: lossAligned.slots,
+      lossSlotTimes: lossAligned.slotTimes,
+    }
+  }
+  const pingAligned = alignSeries(line.series, line.latest)
+  const answered = pingAligned.slots.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
   return {
     ...line,
-    slots: [...Array<undefined>(19).fill(undefined), line.latest],
-    slotTimes: [...Array<undefined>(19).fill(undefined), lastSeenSec > 0 ? lastSeenSec * 1000 : undefined],
-    typical: typeof line.latest === "number" && Number.isFinite(line.latest) ? line.latest : null,
+    slots: pingAligned.slots,
+    slotTimes: pingAligned.slotTimes,
+    lossSlots: lossAligned.slots,
+    lossSlotTimes: lossAligned.slotTimes,
+    typical: line.series.length > 0 ? median(answered) : typeof line.latest === "number" && Number.isFinite(line.latest) ? line.latest : null,
   }
 }
 
@@ -1119,57 +1185,69 @@ function ProbeBlocks({ line, realtimeOnly, className }: { line: ProbeLine; realt
   )
 }
 
-function ProbeRow({
-  line,
-  hours,
-  realtimeOnly = false,
-  wideLabel = false,
-}: {
-  line: ProbeLine
-  hours: number
-  realtimeOnly?: boolean
-  wideLabel?: boolean
-}) {
-  const summary = probeSummary(line, hours, realtimeOnly)
-
+function LossBlocks({ line, realtimeOnly, className }: { line: ProbeLine; realtimeOnly: boolean; className?: string }) {
+  const slots = line.lossSlots ?? []
+  const times = line.lossSlotTimes ?? line.slotTimes
   return (
-    <div
-      className={cn(
-        "grid min-h-[1.125rem] items-center gap-2 text-xs",
-        wideLabel ? "grid-cols-[minmax(0,7.5rem)_minmax(4rem,1fr)_4.75rem]" : "grid-cols-[4.25rem_minmax(0,1fr)_5.25rem]",
-      )}
+    <span
+      className={cn("-mr-px flex min-w-0", className)}
+      role="img"
+      aria-label={t("{name} 丢包率色块，绿0%、黄低丢包、橙红高丢包或超时", { name: line.name })}
     >
-      <span
-        className="flex min-w-0 items-center gap-1 text-muted-foreground transition-colors group-hover/ping:text-foreground"
-        data-tip={`${line.name}${line.route ? ` (${routeText(line.route)})` : ""} · ${summary}`}
-      >
-        <ProbeLabel line={line} grid={false} rowsNameMax="max-w-[3.25rem]" />
-      </span>
-      <ProbeBlocks line={line} realtimeOnly={realtimeOnly} className="h-2.5" />
-      <span className={cn("tnum text-right whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
-        <LatestValue line={line} />
-      </span>
-    </div>
+      {slots.map((v, i) => (
+        <span
+          key={i}
+          className="h-full min-w-0 flex-1 pr-px"
+          data-tip={`${v === undefined ? t("未采样") : hhmm(times[i], realtimeOnly)} · ${
+            v === undefined ? t("无数据") : v === null ? t("超时") : `${t("丢包")} ${v.toFixed(1)}%`
+          }`}
+        >
+          <span className={cn("block h-full w-full rounded-[1px]", lossShade(v))} />
+        </span>
+      ))}
+    </span>
   )
 }
 
-/** One carrier in the 2 × 2 grid: name and value on a line, the 20 blocks under them. */
-function ProbeCell({ line, hours, realtimeOnly = false }: { line: ProbeLine; hours: number; realtimeOnly?: boolean }) {
+const lossLegend = () => t("绿 0% · 黄 <3% · 橙 3–10% · 红 ≥10% / 超时")
+
+/** One carrier per row, split into two equal columns: latency on the left, packet loss on the right. */
+function ProbePairRow({ line, hours, realtimeOnly = false }: { line: ProbeLine; hours: number; realtimeOnly?: boolean }) {
   const summary = probeSummary(line, hours, realtimeOnly)
+  const lossNum = typeof line.loss === "number" ? line.loss : 0
+  const lossSummary = `${line.name} · ${
+    line.loss === undefined
+      ? t("无丢包数据")
+      : line.loss === null
+        ? t("丢包 超时")
+        : `${t("丢包")} ${lossNum.toFixed(1)}%`
+  }\n${lossLegend()}`
+
   return (
-    <div className="min-w-0 space-y-1 text-xs">
-      <div className="flex min-h-[1.125rem] min-w-0 items-center gap-1">
-        <span
-          className={cn(GRID_LABEL_CLS, "text-muted-foreground transition-colors group-hover/ping:text-foreground")}
-          data-tip={`${line.name}${line.route ? ` (${routeText(line.route)})` : ""} · ${summary}`}
-        >
-          <ProbeLabel line={line} grid />
-        </span>
-        <span className={cn("tnum ml-auto shrink-0 whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
-          <LatestValue line={line} tight />
-        </span>
+    <div className="grid grid-cols-2 gap-x-3 text-xs" data-probe-pair={line.key}>
+      <div className="min-w-0 space-y-1">
+        <div className="flex min-h-[1.125rem] min-w-0 items-center gap-1">
+          <span
+            className="flex min-w-0 items-center gap-1 text-muted-foreground transition-colors group-hover/ping:text-foreground"
+            data-tip={`${line.name}${line.route ? ` (${routeText(line.route)})` : ""} · ${summary}`}
+          >
+            <ProbeLabel line={line} grid={false} rowsNameMax="max-w-[5rem]" />
+          </span>
+          <span className={cn("tnum ml-auto shrink-0 whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
+            <LatestValue line={line} showLoss={false} />
+          </span>
+        </div>
+        <ProbeBlocks line={line} realtimeOnly={realtimeOnly} className="h-2" />
       </div>
-      <ProbeBlocks line={line} realtimeOnly={realtimeOnly} className="h-2" />
+      <div className="min-w-0 space-y-1">
+        <div className="flex min-h-[1.125rem] min-w-0 items-center justify-between gap-1" data-tip={lossSummary}>
+          <span className="truncate text-[11px] text-muted-foreground/80">{t("丢包")}</span>
+          <span className={cn("tnum shrink-0 whitespace-nowrap", lossValueTone(line.loss))}>
+            {formatLossValue(line.loss)}
+          </span>
+        </div>
+        <LossBlocks line={line} realtimeOnly={realtimeOnly} className="h-2" />
+      </div>
     </div>
   )
 }
@@ -1231,7 +1309,6 @@ export const CardPing = memo(function CardPing({ node, onOpen }: { node: Node; o
   const realtimeOnly = node.sysConfig?.show_three_net_details === false
   // A single carrier has nothing to pair with, so it keeps the full-width row.
   const grid = layout === "grid" && lines.length > 1
-  const hasInlineRoutes = lines.some((l) => Boolean(l.route))
   const shownKeys = new Set(lines.map((l) => l.key))
   const extraRoutes = node.routes.filter((r) => !shownKeys.has(r.key))
 
@@ -1260,10 +1337,10 @@ export const CardPing = memo(function CardPing({ node, onOpen }: { node: Node; o
           <SparkPingChart lines={lines} hours={hours} realtimeOnly={realtimeOnly} grid={grid} />
         ) : style === "compact" ? (
           <CompactPingGrid lines={lines} hours={hours} grid={grid} />
-        ) : grid ? (
-          <div className={cn(GRID_CLS, "gap-y-2")}>
+        ) : (
+          <div className="space-y-2">
             {lines.map((l) => (
-              <ProbeCell
+              <ProbePairRow
                 key={l.key}
                 line={alignProbeLineForBlocks(l, node.last_seen)}
                 hours={hours}
@@ -1271,16 +1348,6 @@ export const CardPing = memo(function CardPing({ node, onOpen }: { node: Node; o
               />
             ))}
           </div>
-        ) : (
-          lines.map((l) => (
-            <ProbeRow
-              key={l.key}
-              line={alignProbeLineForBlocks(l, node.last_seen)}
-              hours={hours}
-              realtimeOnly={realtimeOnly}
-              wideLabel={hasInlineRoutes}
-            />
-          ))
         )}
         {extraRoutes.length > 0 && <RouteStrip routes={extraRoutes} compact className="pt-1" />}
       </div>

@@ -55,14 +55,14 @@ describe("NodeCard traffic reset", () => {
     return { host, draw, done: () => act(() => root.unmount()) }
   }
 
-  it("shows the days to the next reset with its UTC date", () => {
+  it("shows the days to the next reset with its Beijing Time date", () => {
     const { host, draw, done } = mount()
     draw(raw({ reset_day: 9 }))
     const mark = host.querySelector('[aria-label*="重置"]')
-    expect(mark?.getAttribute("aria-label")).toBe("29 天后重置 · 2027-01-09 (UTC)")
+    expect(mark?.getAttribute("aria-label")).toBe("29 天后重置 · 2027-01-09 (北京时间)")
     expect(mark?.textContent).toBe("29天")
     // The page's own hint, not the browser's: nothing on the card has a native title.
-    expect(mark?.getAttribute("data-tip")).toBe("29 天后重置 · 2027-01-09 (UTC)")
+    expect(mark?.getAttribute("data-tip")).toBe("29 天后重置 · 2027-01-09 (北京时间)")
     expect(host.querySelector("[title]")).toBeNull()
     done()
   })

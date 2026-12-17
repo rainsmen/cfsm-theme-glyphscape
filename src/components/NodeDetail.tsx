@@ -16,16 +16,13 @@ import { PingConfig, PingSummaryLines, buildNodeProbeLines } from "@/components/
 import { RouteBadge, RouteStrip } from "@/components/RouteBadge"
 import { UnlockTable } from "@/components/UnlockBadges"
 import { convert, remaining, type Rates } from "@/lib/cost"
+import { DailyTrafficConfig, getTodayTrafficHours, summarizeTodayTraffic, useNodeTodayTraffic } from "@/lib/todayTraffic"
 import {
-  axisTop, bytes, cfsmWindows, cycle, despike, quarters, rollingMean, cpuName, FOREVER, money, pair, nextTrafficReset, trafficResetLabel,
+  axisTop, beijingDayStartMs, bytes, cfsmWindows, cycle, despike, quarters, rollingMean, cpuName, FOREVER, money, pair, nextTrafficReset, trafficResetLabel,
   RATE_FLOOR, reporting, sinceSeen, snugRateAxis, withGaps, type Spacing,
 } from "@/lib/format"
 
-const TABS = [
-  { key: "resources", label: tk("资源") },
-  { key: "latency", label: tk("网络延迟") },
-] as const
-type TabKey = (typeof TABS)[number]["key"]
+type TabKey = "resources" | "latency"
 
 type Loaded = { nodeId: string; hours: number; attempt: number; history: MappedHistory; failed: string; at: number }
 
@@ -109,12 +106,7 @@ export function NodeDetail({
   onTab?: (tab: TabKey) => void
 }) {
   const ranges = useMemo(() => cfsmWindows(allowLongHistory), [allowLongHistory])
-  const [localTab, setLocalTab] = useState<TabKey>(controlledTab ?? "resources")
-  const tab = controlledTab ?? localTab
-  const setTab = useCallback((next: TabKey) => {
-    setLocalTab(next)
-    onTab?.(next)
-  }, [onTab])
+  const tab = controlledTab ?? "resources"
 
   const [chartsMounted, setChartsMounted] = useState(false)
   useEffect(() => {
@@ -123,15 +115,15 @@ export function NodeDetail({
   }, [])
 
   // Default window 0.167 hours (10m) per theme-develop.md
-  const [picked, setPicked] = useState({ resources: 0.167, latency: 0.167 })
-  const rawHours = picked[tab]
+  const [rawHours, setRawHours] = useState(0.167)
   const hours = ranges.some((r) => r.hours === rawHours) ? rawHours : 0.167
 
   const [smooth, setSmooth] = useState(false)
+  const [showLoss, setShowLoss] = useState(true)
   const [hiddenProbes, setHiddenProbes] = useState<number[]>([])
-  const cache = useRef<Partial<Record<TabKey, Loaded>>>({})
+  const cache = useRef<Loaded | null>(null)
   const requests = useRef(new Map<string, Promise<MappedHistory | string>>())
-  const [loaded, setLoaded] = useState<Partial<Record<TabKey, Loaded>>>({})
+  const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [, startDrawing] = useTransition()
   const narrow = useNarrow()
@@ -145,8 +137,7 @@ export function NodeDetail({
     setTail({ node, samples: addSample(kept, liveSample(node)) })
   }
 
-  const entry = loaded[tab]
-  const current = entry?.nodeId === node.id ? entry : undefined
+  const current = loaded?.nodeId === node.id ? loaded : undefined
   const shownHours = current?.hours ?? hours
   const failed = current?.failed ?? ""
   const history = current?.history ?? null
@@ -158,6 +149,7 @@ export function NodeDetail({
   const stale = !!current && (current.hours !== hours || current.attempt !== attempt)
 
   const area = useRef<HTMLDivElement>(null)
+  const latencyArea = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
     const el = area.current
@@ -169,31 +161,27 @@ export function NodeDetail({
     return () => watch.disconnect()
   }, [])
 
-  const panelWidth = tab === "resources" && innerWidth >= 1024 ? (width - 40) / 2 : width
+  const panelWidth = innerWidth >= 1024 ? (width - 40) / 2 : width
   const plot = Math.max(120, panelWidth - axisWidth(narrow) - CHART_MARGIN.right)
   const widePlot = panelWidth === width ? null : Math.max(120, width - axisWidth(narrow) - CHART_MARGIN.right)
+  const latencyRightWidth = showLoss ? (narrow ? 36 : 44) + 6 : CHART_MARGIN.right
+  const latencyPlot = Math.max(120, width - axisWidth(narrow) - latencyRightWidth)
 
   // Fetch /api/history/all only on open, range switch, or retry — never on a timer.
   useEffect(() => {
     let active = true
-    const cached = cache.current[tab]
+    const cached = cache.current
     if (cached && cached.nodeId === node.id && cached.hours === hours && cached.attempt === attempt) {
       return
     }
 
     const settle = (history: MappedHistory, failMsg = "") => {
       if (!active) return
-      const next = {
-        ...cache.current,
-        [tab]: { nodeId: node.id, hours, attempt, history, failed: failMsg, at: Date.now() },
-      }
+      const next: Loaded = { nodeId: node.id, hours, attempt, history, failed: failMsg, at: Date.now() }
       cache.current = next
       startDrawing(() => setLoaded(next))
     }
 
-    // One response carries both tabs' series, so a request is shared by node, range
-    // and attempt: opening the other tab at the same range, or an effect re-run
-    // while it is in flight, reuses it instead of reading the history again.
     const key = `${node.id}\0${hours}\0${attempt}`
     let request = requests.current.get(key)
     if (!request) {
@@ -214,9 +202,9 @@ export function NodeDetail({
     return () => {
       active = false
     }
-  }, [node.id, node.rawId, node.apiBase, hours, tab, attempt, turnstileEnabled, onUnauthorized, onForbidden])
+  }, [node.id, node.rawId, node.apiBase, hours, attempt, turnstileEnabled, onUnauthorized, onForbidden])
 
-  const shownKey = current ? `${tab}:${current.nodeId}:${current.hours}:${current.attempt}` : ""
+  const shownKey = current ? `detail:${current.nodeId}:${current.hours}:${current.attempt}` : ""
   const [painted, setPainted] = useState("")
   useEffect(() => {
     if (!shownKey) return
@@ -418,15 +406,33 @@ export function NodeDetail({
     () => windowOf(lastPing, shownHours, step, gone),
     [lastPing, shownHours, step, gone],
   )
-  const denseProbes = useMemo(() => isDense(pingRows, latencyWindow, plot), [pingRows, latencyWindow, plot])
+  const denseProbes = useMemo(() => isDense(pingRows, latencyWindow, latencyPlot), [pingRows, latencyWindow, latencyPlot])
 
-  const staging = tab === "resources" && !failed && !!data && data.metrics.length > 0 && drawnStage !== shownKey
+  const staging = !failed && !!data && data.metrics.length > 0 && drawnStage !== shownKey
   const dim = !!data && (stale || painted !== shownKey || staging)
 
   const days = daysLeft(node)
   const showPrice = price && node.priced && node.sysConfig?.show_price !== false
   const showExpire = node.sysConfig?.show_expire !== false
   const showTf = showsTraffic(node)
+  const dailyCfg = useContext(DailyTrafficConfig)
+  const canReuseHistoryForDaily = Boolean(
+    data && !failed && data.rows.length > 0 && shownHours >= getTodayTrafficHours(beijingDayStartMs(), Date.now()),
+  )
+  const fetchedDaily = useNodeTodayTraffic({
+    rawId: node.rawId,
+    apiBase: node.apiBase,
+    enabled: showTf && dailyCfg.enabled && !canReuseHistoryForDaily,
+    turnstileEnabled,
+  })
+  const dailyTraffic = useMemo(() => {
+    if (!showTf || !dailyCfg.enabled) return null
+    if (canReuseHistoryForDaily && data) {
+      const nowMs = Date.now()
+      return summarizeTodayTraffic(data.rows, beijingDayStartMs(nowMs), nowMs)
+    }
+    return fetchedDaily
+  }, [showTf, dailyCfg.enabled, canReuseHistoryForDaily, data, fetchedDaily])
   const reset = nextTrafficReset(node.traffic_reset_day)
   const resetLabel = trafficResetLabel(node.traffic_reset_day)
   const worth = showPrice ? remaining(node, days) : null
@@ -447,11 +453,18 @@ export function NodeDetail({
     () => (pingSettings.show ? buildNodeProbeLines(node, pingSettings.probes) : []),
     [pingSettings.show, node, pingSettings.probes],
   )
-  const openLatencyTab = useCallback(() => {
-    setTab("latency")
-    area.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
-  }, [setTab])
-  const pingNow = pingLines.length ? <PingSummaryLines lines={pingLines} layout={pingSettings.layout} onClick={openLatencyTab} /> : null
+  const openLatencyChart = useCallback(() => {
+    onTab?.("latency")
+    latencyArea.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }, [onTab])
+  useEffect(() => {
+    if (tab !== "latency" || !chartsMounted || !data) return
+    const id = requestAnimationFrame(() => {
+      latencyArea.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+    })
+    return () => cancelAnimationFrame(id)
+  }, [tab, chartsMounted, data])
+  const pingNow = pingLines.length ? <PingSummaryLines lines={pingLines} layout={pingSettings.layout} onClick={openLatencyChart} /> : null
   const expired = days !== null && days < 0
   // `aside` marks the bracketed conversion, which follows the price without a separator.
   const renewal: { text: string; tone?: string; aside?: boolean }[] = [
@@ -537,9 +550,20 @@ export function NodeDetail({
                 ].filter(Boolean).join(" · ")}
               />
             )}
-            {showTf && <Fact label={t("流量重置")} value={reset ? `${reset.date} (UTC) · ${resetLabel}` : resetLabel} />}
-            <Fact label={t("实时速率")} value={m ? `↓ ${bytes(m.net_rx, 1)}/s · ↑ ${bytes(m.net_tx, 1)}/s` : null} />
-            <Fact label={t("累计流量")} value={`↓ ${bytes(node.total_rx)} · ↑ ${bytes(node.total_tx)}`} />
+            {showTf && <Fact label={t("本周期出入站")} value={`↑ ${bytes(node.month_tx)} · ↓ ${bytes(node.month_rx)}`} />}
+            {showTf && dailyCfg.enabled && (
+              <Fact
+                label={t("当日出入站")}
+                value={
+                  <span data-tip={t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")}>
+                    {dailyTraffic?.hasSamples ? `↑ ${bytes(dailyTraffic.up)} · ↓ ${bytes(dailyTraffic.down)}` : "—"}
+                  </span>
+                }
+              />
+            )}
+            {showTf && <Fact label={t("流量重置")} value={reset ? `${reset.date} (${t("北京时间")}) · ${resetLabel}` : resetLabel} />}
+            <Fact label={t("实时速率")} value={m ? `↑ ${bytes(m.net_tx, 1)}/s · ↓ ${bytes(m.net_rx, 1)}/s` : null} />
+            <Fact label={t("累计流量")} value={`↑ ${bytes(node.total_tx)} · ↓ ${bytes(node.total_rx)}`} />
             <Fact label={t("延迟")} value={pingNow} />
           </Facts>
           {(showPrice || showExpire) && (
@@ -570,43 +594,17 @@ export function NodeDetail({
       </div>
 
       <div ref={area} id="node-charts" className="space-y-3 scroll-mt-4 border-t pt-3">
-        <div
-          role="tablist"
-          aria-label={t("图表")}
-          className="flex gap-5 border-b"
-          onKeyDown={(e) => {
-            const at = TABS.findIndex((x) => x.key === tab)
-            const to =
-              e.key === "ArrowRight" ? (at + 1) % TABS.length
-              : e.key === "ArrowLeft" ? (at + TABS.length - 1) % TABS.length
-              : e.key === "Home" ? 0
-              : e.key === "End" ? TABS.length - 1
-              : -1
-            if (to < 0) return
-            e.preventDefault()
-            setTab(TABS[to].key)
-            document.getElementById(`node-tab-${TABS[to].key}`)?.focus({ preventScroll: true })
-          }}
-        >
-          {TABS.map((x) => (
-            <button
-              key={x.key}
-              id={`node-tab-${x.key}`}
-              type="button"
-              role="tab"
-              aria-selected={tab === x.key}
-              aria-controls="node-tabpanel"
-              tabIndex={tab === x.key ? 0 : -1}
-              onClick={() => setTab(x.key)}
-              className={`-mb-px inline-flex min-h-9 items-center border-b-2 px-0.5 text-sm transition-colors sm:min-h-8 ${RING} ${
-                tab === x.key
-                  ? "border-foreground font-medium text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t(x.label)}
-            </button>
-          ))}
+        <div role="tablist" aria-label={t("图表")} className="flex gap-5 border-b">
+          <button
+            id="node-tab-detail"
+            type="button"
+            role="tab"
+            aria-selected
+            aria-controls="node-tabpanel"
+            className={`-mb-px inline-flex min-h-9 items-center border-b-2 border-foreground px-0.5 text-sm font-medium text-foreground transition-colors sm:min-h-8 ${RING}`}
+          >
+            {t("详情")}
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -616,7 +614,7 @@ export function NodeDetail({
                 key={r.hours}
                 type="button"
                 aria-pressed={hours === r.hours}
-                onClick={() => setPicked((all) => ({ ...all, [tab]: r.hours }))}
+                onClick={() => setRawHours(r.hours)}
                 className={`inline-flex min-h-8 items-center justify-center rounded-full px-2.5 text-xs whitespace-nowrap transition-colors sm:min-h-6 ${RING} ${
                   hours === r.hours
                     ? "bg-muted text-foreground ring-1 ring-border"
@@ -627,29 +625,6 @@ export function NodeDetail({
               </button>
             ))}
           </div>
-          {tab === "latency" && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={smooth}
-              onClick={() => setSmooth((s) => !s)}
-              data-tip={t("滤掉偶发的单点尖峰")}
-              className={`inline-flex min-h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-6 ${RING}`}
-            >
-              <span
-                aria-hidden
-                className={`relative h-4 w-7 rounded-full transition-colors ${smooth ? "bg-primary" : "bg-muted ring-1 ring-border ring-inset"}`}
-              >
-                <span
-                  className={`absolute top-0.5 left-0.5 size-3 rounded-full shadow-sm transition-transform ${
-                    smooth ? "translate-x-3 bg-primary-foreground" : "bg-muted-foreground/70"
-                  }`}
-                />
-              </span>
-              {t("削峰")}
-            </button>
-          )}
-          {tab === "latency" && <span ref={setZoomSlot} className="contents" />}
         </div>
       </div>
 
@@ -657,19 +632,15 @@ export function NodeDetail({
         ref={region}
         id="node-tabpanel"
         role="tabpanel"
-        aria-labelledby={`node-tab-${tab}`}
+        aria-labelledby="node-tab-detail"
         style={minHeight ? { minHeight } : undefined}
       >
         <div ref={content}>
           {!data || !chartsMounted ? (
-            tab === "latency" ? (
-              <div className="space-y-3" aria-busy>
-                <Skeleton className={`${LATENCY_HEIGHT} w-full`} />
-                <Skeleton className="mx-auto h-7 w-64" />
-              </div>
-            ) : (
+            <div className="space-y-7" aria-busy>
               <ResourceSkeleton />
-            )
+              <Skeleton className={`${LATENCY_HEIGHT} w-full`} />
+            </div>
           ) : (
             <div aria-busy={dim} className={`transition-opacity duration-300 ${dim ? "opacity-60" : ""}`}>
               {failed ? (
@@ -683,87 +654,144 @@ export function NodeDetail({
                     {t("重试")}
                   </button>
                 </Placeholder>
-              ) : tab === "latency" ? (
-                pingSeries.length === 0 ? (
-                  <Placeholder className={LATENCY_HEIGHT}>{t("这段时间没有延迟数据")}</Placeholder>
-                ) : (
-                  <div className="space-y-3">
-                    <div className={`w-full text-muted-foreground ${LATENCY_HEIGHT}`}>
-                      {shownProbes.length === 0 ? (
-                        <Placeholder className="h-full">{t("没有选中任何探测")}</Placeholder>
-                      ) : (
-                        <LatencyChart
-                          key={`${node.id}:${shownHours}`}
-                          rows={pingRows}
-                          window={latencyWindow}
-                          plot={plot}
-                          narrow={narrow}
-                          probes={shownProbes}
-                          order={probeOrder}
-                          style={style}
-                          spread={spread}
-                          smooth={smooth}
-                          hours={shownHours}
-                          controls={zoomSlot}
-                        />
-                      )}
+              ) : (
+                <div className="space-y-7">
+                  {data.metrics.length === 0 ? (
+                    <Placeholder className="h-44">{t("这段时间没有历史数据")}</Placeholder>
+                  ) : (
+                    <ResourceCharts
+                      rows={chartRows}
+                      window={resourceWindow}
+                      plot={plot}
+                      widePlot={widePlot}
+                      narrow={narrow}
+                      solo={solo}
+                      axes={axes}
+                      peak={peak}
+                      has={has}
+                      availability={availability}
+                      hours={shownHours}
+                      memTotal={node.mem_total}
+                      swapTotal={node.swap_total}
+                      diskTotal={node.disk_total}
+                      stage={shownKey}
+                      onDrawn={setDrawnStage}
+                    />
+                  )}
+
+                  <section ref={latencyArea} id="node-latency-chart" className="scroll-mt-4 space-y-3 border-t pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                      <h4 className="flex flex-wrap items-center gap-2 text-xs leading-5 font-medium text-muted-foreground">
+                        <span>{t("延迟与丢包")}</span>
+                        <span className="font-normal opacity-75">· {t("实线延迟 · 虚线丢包")}</span>
+                      </h4>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={showLoss}
+                          onClick={() => setShowLoss((s) => !s)}
+                          data-tip={t("显示或隐藏右侧副坐标轴丢包率折线")}
+                          className={`inline-flex min-h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-6 ${RING}`}
+                        >
+                          <span
+                            aria-hidden
+                            className={`relative h-4 w-7 rounded-full transition-colors ${showLoss ? "bg-primary" : "bg-muted ring-1 ring-border ring-inset"}`}
+                          >
+                            <span
+                              className={`absolute top-0.5 left-0.5 size-3 rounded-full shadow-sm transition-transform ${
+                                showLoss ? "translate-x-3 bg-primary-foreground" : "bg-muted-foreground/70"
+                              }`}
+                            />
+                          </span>
+                          {t("丢包曲线")}
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={smooth}
+                          onClick={() => setSmooth((s) => !s)}
+                          data-tip={t("滤掉偶发的单点尖峰")}
+                          className={`inline-flex min-h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-6 ${RING}`}
+                        >
+                          <span
+                            aria-hidden
+                            className={`relative h-4 w-7 rounded-full transition-colors ${smooth ? "bg-primary" : "bg-muted ring-1 ring-border ring-inset"}`}
+                          >
+                            <span
+                              className={`absolute top-0.5 left-0.5 size-3 rounded-full shadow-sm transition-transform ${
+                                smooth ? "translate-x-3 bg-primary-foreground" : "bg-muted-foreground/70"
+                              }`}
+                            />
+                          </span>
+                          {t("削峰")}
+                        </button>
+                        <span ref={setZoomSlot} className="contents" />
+                      </div>
                     </div>
 
-                    {(pingSeries.length > 1 ||
-                      pingSeries.some((s) => s.loss > 0) ||
-                      pingSeries.some((s) => routeByProbeId.has(s.id))) && (
-                      <div className="flex flex-wrap items-center justify-center gap-1.5">
-                        {pingSeries.map((s) => {
-                          const shown = !hiddenProbes.includes(s.id)
-                          const route = routeByProbeId.get(s.id)
-                          return (
-                            <button
-                              key={s.id}
-                              type="button"
-                              aria-pressed={shown}
-                              onClick={() =>
-                                setHiddenProbes((h) => (shown ? [...h, s.id] : h.filter((id) => id !== s.id)))
-                              }
-                              className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2 text-xs transition-opacity sm:min-h-7 ${RING} ${
-                                shown ? "" : "opacity-40"
-                              }`}
-                            >
-                              <Swatch color={style(s.id).stroke} dash={denseProbes ? undefined : style(s.id).dash} />
-                              {s.name}
-                              {route && <RouteBadge route={route} compact />}
-                              {s.loss > 0 && (
-                                <span className="tnum opacity-60">
-                                  {t("丢")} {pct(s.loss < 1 ? "<1" : Math.round(s.loss))}
-                                </span>
-                              )}
-                            </button>
-                          )
-                        })}
+                    {pingSeries.length === 0 ? (
+                      <Placeholder className={LATENCY_HEIGHT}>{t("这段时间没有延迟数据")}</Placeholder>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className={`w-full text-muted-foreground ${LATENCY_HEIGHT}`}>
+                          {shownProbes.length === 0 ? (
+                            <Placeholder className="h-full">{t("没有选中任何探测")}</Placeholder>
+                          ) : (
+                            <LatencyChart
+                              key={`${node.id}:${shownHours}`}
+                              rows={pingRows}
+                              window={latencyWindow}
+                              plot={latencyPlot}
+                              narrow={narrow}
+                              probes={shownProbes}
+                              order={probeOrder}
+                              style={style}
+                              spread={spread}
+                              smooth={smooth}
+                              showLoss={showLoss}
+                              hours={shownHours}
+                              controls={zoomSlot}
+                            />
+                          )}
+                        </div>
+
+                        {(pingSeries.length > 1 ||
+                          pingSeries.some((s) => s.loss > 0) ||
+                          pingSeries.some((s) => routeByProbeId.has(s.id))) && (
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
+                            {pingSeries.map((s) => {
+                              const shown = !hiddenProbes.includes(s.id)
+                              const route = routeByProbeId.get(s.id)
+                              return (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  aria-pressed={shown}
+                                  onClick={() =>
+                                    setHiddenProbes((h) => (shown ? [...h, s.id] : h.filter((id) => id !== s.id)))
+                                  }
+                                  className={`inline-flex min-h-9 items-center gap-1.5 rounded-md border px-2 text-xs transition-opacity sm:min-h-7 ${RING} ${
+                                    shown ? "" : "opacity-40"
+                                  }`}
+                                >
+                                  <Swatch color={style(s.id).stroke} dash={denseProbes ? undefined : style(s.id).dash} />
+                                  {s.name}
+                                  {route && <RouteBadge route={route} compact />}
+                                  {s.loss > 0 && (
+                                    <span className="tnum opacity-60">
+                                      {t("丢")} {pct(s.loss < 1 ? "<1" : Math.round(s.loss))}
+                                    </span>
+                                  )}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        )}
                       </div>
                     )}
-                  </div>
-                )
-              ) : data.metrics.length === 0 ? (
-                <Placeholder className={LATENCY_HEIGHT}>{t("这段时间没有历史数据")}</Placeholder>
-              ) : (
-                <ResourceCharts
-                  rows={chartRows}
-                  window={resourceWindow}
-                  plot={plot}
-                  widePlot={widePlot}
-                  narrow={narrow}
-                  solo={solo}
-                  axes={axes}
-                  peak={peak}
-                  has={has}
-                  availability={availability}
-                  hours={shownHours}
-                  memTotal={node.mem_total}
-                  swapTotal={node.swap_total}
-                  diskTotal={node.disk_total}
-                  stage={shownKey}
-                  onDrawn={setDrawnStage}
-                />
+                  </section>
+                </div>
               )}
             </div>
           )}

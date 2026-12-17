@@ -129,7 +129,6 @@ export function Globe({ markers, selected, onPick }: {
     const canvas = canvasRef.current!
     const ctx = canvas.getContext("2d")
     if (!ctx) return
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)")
     const points = landDots()
 
     // The view: the longitude and latitude at the centre of the disc. `fleet`
@@ -312,7 +311,7 @@ export function Globe({ markers, selected, onPick }: {
         const near = Math.min(1, p.z * 3.5)
         const color = m.online > 0 ? colors.marker : colors.offline
 
-        if (m.online > 0 && !reduced.matches) {
+        if (m.online > 0) {
           const t = (now / 2800 + phase(m.code)) % 1
           ctx.globalAlpha = (1 - t) * (1 - t) * 0.65 * near
           ctx.strokeStyle = color
@@ -470,14 +469,14 @@ export function Globe({ markers, selected, onPick }: {
         spin = { lon: spin.lon * decay, lat: spin.lat * decay }
         // Hand seamlessly back into continuous cruise when flick speed drops below it (or settles).
         if (
-          (!selected && !pointerInside && !reduced.matches && now >= restUntil &&
+          (!selected && !pointerInside && now >= restUntil &&
             spin.lon > 0 && spin.lon <= CRUISE_SPEED && Math.abs(spin.lat) < 4) ||
           Math.hypot(spin.lon, spin.lat) <= 1.5
         ) {
           coasting = false
         }
-      } else if (pointerInside || now < restUntil || reduced.matches || selected !== null) {
-        // Hover, post-drag rest, reduced motion, or an active country filter gently
+      } else if (pointerInside || now < restUntil || selected !== null) {
+        // Hover, post-drag rest, or an active country filter gently
         // brakes residual motion rather than drifting away.
         const brake = Math.exp(-dt * 9)
         view.lon = wrapLon(view.lon + spin.lon * dt)

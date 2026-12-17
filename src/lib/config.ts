@@ -11,6 +11,7 @@ export type Config = {
   footer: string
   show_price: boolean
   show_cost: boolean
+  show_daily_traffic: boolean
   primary_currency: 'CNY' | 'USD'
   live_rates: boolean
   show_ping: boolean
@@ -36,6 +37,7 @@ export const DEFAULTS: Config = {
   footer: '',
   show_price: true,
   show_cost: true,
+  show_daily_traffic: true,
   primary_currency: 'CNY',
   live_rates: true,
   show_ping: true,
@@ -112,6 +114,7 @@ export function sanitizeConfig(raw: Record<string, unknown> | undefined | null):
     footer: strOrDefault(src.footer, DEFAULTS.footer),
     show_price: boolOrDefault(src.show_price, DEFAULTS.show_price),
     show_cost: boolOrDefault(src.show_cost, DEFAULTS.show_cost),
+    show_daily_traffic: boolOrDefault(src.show_daily_traffic, DEFAULTS.show_daily_traffic),
     primary_currency: normalizeCurrency(src.primary_currency),
     live_rates: boolOrDefault(src.live_rates, DEFAULTS.live_rates),
     show_ping: boolOrDefault(src.show_ping, DEFAULTS.show_ping),

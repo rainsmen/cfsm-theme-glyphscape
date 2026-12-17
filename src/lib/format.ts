@@ -81,17 +81,30 @@ export function daysUntil(date?: string | null): number | null {
   return Math.ceil((target - Date.now()) / 86400000)
 }
 
-/** Agent billing periods start at midnight UTC, clamped to the last day of short months. */
-export function nextTrafficReset(day: number, now = new Date()): { date: string; days: number } | null {
-  if (!Number.isInteger(day) || day < 1 || day > 31 || !Number.isFinite(now.getTime())) return null
-  const year = now.getUTCFullYear(), month = now.getUTCMonth()
-  const target = (m: number) => Date.UTC(year, m, Math.min(day, new Date(Date.UTC(year, m + 1, 0)).getUTCDate()))
-  const thisMonth = target(month)
-  const next = thisMonth > now.getTime() ? thisMonth : target(month + 1)
-  return { date: new Date(next).toISOString().slice(0, 10), days: Math.ceil((next - now.getTime()) / 86_400_000) }
+const BJ_OFFSET_MS = 8 * 3_600_000
+
+/** Start of today (00:00:00) in Beijing Time (UTC+8) as a Unix epoch ms timestamp. */
+export function beijingDayStartMs(nowMs = Date.now()): number {
+  const bj = new Date(nowMs + BJ_OFFSET_MS)
+  return Date.UTC(bj.getUTCFullYear(), bj.getUTCMonth(), bj.getUTCDate()) - BJ_OFFSET_MS
 }
 
-/** Compact countdown, with the exact UTC date available to the caller. */
+/** Billing periods reset at midnight Beijing Time (UTC+8), clamped to the last day of short months. */
+export function nextTrafficReset(day: number, now = new Date()): { date: string; days: number } | null {
+  if (!Number.isInteger(day) || day < 1 || day > 31 || !Number.isFinite(now.getTime())) return null
+  const bjNow = new Date(now.getTime() + BJ_OFFSET_MS)
+  const year = bjNow.getUTCFullYear(), month = bjNow.getUTCMonth()
+  const target = (m: number) =>
+    Date.UTC(year, m, Math.min(day, new Date(Date.UTC(year, m + 1, 0)).getUTCDate())) - BJ_OFFSET_MS
+  const thisMonth = target(month)
+  const next = thisMonth > now.getTime() ? thisMonth : target(month + 1)
+  return {
+    date: new Date(next + BJ_OFFSET_MS).toISOString().slice(0, 10),
+    days: Math.ceil((next - now.getTime()) / 86_400_000),
+  }
+}
+
+/** Compact countdown, with the exact Beijing Time date available to the caller. */
 export function trafficResetLabel(day: number): string {
   const reset = nextTrafficReset(day)
   return reset ? t("{n} 天后重置", { n: reset.days }) : day === 0 ? t("不重置") : ""

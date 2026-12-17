@@ -151,7 +151,7 @@ const Row = memo(function Row({ n, price, ping, traffic, rates, primary, onOpen 
                 </div>
               )}
               {resetLabel && (
-                <div className="tnum mt-1 truncate text-[11px] text-muted-foreground" data-tip={reset ? `${reset.date} (UTC)` : undefined}>
+                <div className="tnum mt-1 truncate text-[11px] text-muted-foreground" data-tip={reset ? `${reset.date} (${t("北京时间")})` : undefined}>
                   {resetLabel}
                 </div>
               )}

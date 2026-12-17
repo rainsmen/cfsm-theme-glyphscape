@@ -88,7 +88,7 @@ describe("compact latency cells", () => {
     // Values, 2 × 2, four carriers: two 18 px rows and a 6 px gap.
     expect(pingBlockHeight("compact", "grid", 4)).toBe(42)
     expect(pingBlockHeight("compact", "rows", 4)).toBe(90)
-    expect(pingBlockHeight("blocks", "grid", 4)).toBe(68)
+    expect(pingBlockHeight("blocks", "grid", 4)).toBe(144)
     // A lone carrier never goes to the grid.
     expect(pingBlockHeight("blocks", "grid", 1)).toBe(pingBlockHeight("blocks", "rows", 1))
   })

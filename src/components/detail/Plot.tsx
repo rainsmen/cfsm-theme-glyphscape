@@ -19,9 +19,9 @@ export type Scale = "linear" | "log" | "sqrt"
 
 export type Series =
   /** A line through `key`'s numbers. A missing value breaks it, unless `connect`. */
-  | { kind: "line"; key: string; stroke: string; dash?: string; width?: number; opacity?: number; connect?: boolean; solo?: boolean; active?: boolean }
+  | { kind: "line"; key: string; stroke: string; dash?: string; width?: number; opacity?: number; connect?: boolean; solo?: boolean; active?: boolean; axis?: "left" | "right" }
   /** A line filled down to the axis floor. */
-  | { kind: "area"; key: string; stroke: string; fillOpacity: number; width?: number; solo?: boolean; active?: boolean }
+  | { kind: "area"; key: string; stroke: string; fillOpacity: number; width?: number; solo?: boolean; active?: boolean; axis?: "left" | "right" }
   /** The range `key`'s `[low, high]` pairs span, filled, its upper edge drawn faintly. */
   | { kind: "band"; key: string; fill: string; fillOpacity: number; stroke?: string; strokeOpacity?: number; connect?: boolean }
 
@@ -96,7 +96,17 @@ function nearest(rows: Row[], ts: number): number {
 
 const fmt = (n: number) => (Math.round(n * 10) / 10).toString()
 
-type Geometry = { w: number; h: number; left: number; right: number; top: number; bottom: number; x: (ts: number) => number; y: (v: number) => number }
+type Geometry = {
+  w: number
+  h: number
+  left: number
+  right: number
+  top: number
+  bottom: number
+  x: (ts: number) => number
+  y: (v: number) => number
+  yRight?: (v: number) => number
+}
 
 function paths(rows: Row[], series: Series[], g: Geometry) {
   return series.map((s) => {
@@ -105,6 +115,7 @@ function paths(rows: Row[], series: Series[], g: Geometry) {
     const dots: [number, number][] = []
     let run: [number, number][] = []
     let runLow: [number, number][] = []
+    const yAt = s.kind !== "band" && s.axis === "right" && g.yRight ? g.yRight : g.y
     const flush = () => {
       if (run.length) {
         if (s.kind === "line") segs.push("M" + run.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join("L"))
@@ -133,8 +144,8 @@ function paths(rows: Row[], series: Series[], g: Geometry) {
         continue
       }
       if (typeof v === "number") {
-        run.push([x, g.y(v)])
-        if (s.solo && (r.solo as Record<string, true> | undefined)?.[s.key]) dots.push([x, g.y(v)])
+        run.push([x, yAt(v)])
+        if (s.solo && (r.solo as Record<string, true> | undefined)?.[s.key]) dots.push([x, yAt(v)])
       } else if (!(s.kind === "line" && s.connect)) flush()
     }
     flush()
@@ -161,6 +172,7 @@ export type PlotProps = {
   rows: Row[]
   time: TimeAxis
   value: ValueAxis
+  rightAxis?: ValueAxis
   series: Series[]
   /** Charts with the same name share one cursor. */
   sync?: string
@@ -177,19 +189,29 @@ export type PlotProps = {
  * A chart over `rows`, filling its container. The cursor follows a mouse,
  * a finger (until a tap elsewhere), or the arrow keys where `focusable`.
  */
-export const Plot = memo(function Plot({ rows, time, value, series, sync, focusable = false, onActive, tip, label }: PlotProps) {
+export const Plot = memo(function Plot({ rows, time, value, rightAxis, series, sync, focusable = false, onActive, tip, label }: PlotProps) {
   const [box, { w, h }] = useWidth()
   const clip = "plot" + useId().replace(/[^\w-]/g, "")
   const g = useMemo((): Geometry | null => {
     if (!w || !h) return null
     const left = MARGIN.left + value.width
-    const right = w - MARGIN.right
+    const right = w - (rightAxis ? rightAxis.width + 6 : MARGIN.right)
     const top = MARGIN.top
     const bottom = h - X_AXIS
     const [t0, t1] = time.domain
     const span = t1 - t0 || 1
-    return { w, h, left, right, top, bottom, x: (ts) => left + ((ts - t0) / span) * (right - left), y: yScale(value, top, bottom) }
-  }, [w, h, value, time.domain])
+    return {
+      w,
+      h,
+      left,
+      right,
+      top,
+      bottom,
+      x: (ts) => left + ((ts - t0) / span) * (right - left),
+      y: yScale(value, top, bottom),
+      yRight: rightAxis ? yScale(rightAxis, top, bottom) : undefined,
+    }
+  }, [w, h, value, rightAxis, time.domain])
 
   const drawn = useMemo(() => (g ? paths(rows, series, g) : []), [rows, series, g])
   const ticks = useMemo(() => (g ? fitTicks(time, g) : []), [time, g])
@@ -301,7 +323,7 @@ export const Plot = memo(function Plot({ rows, time, value, series, sync, focusa
             if (e.pointerType === "mouse") point(null)
           }}
         >
-          <Frame g={g} value={value} time={time} ticks={ticks} />
+          <Frame g={g} value={value} rightAxis={rightAxis} time={time} ticks={ticks} />
           <defs>
             <clipPath id={clip}>
               <rect x={g.left} y={g.top - 4} width={g.right - g.left} height={g.bottom - g.top + 8} />
@@ -347,7 +369,7 @@ export const Plot = memo(function Plot({ rows, time, value, series, sync, focusa
 })
 
 /** The grid and both axes' labels. */
-const Frame = memo(function Frame({ g, value, time, ticks }: { g: Geometry; value: ValueAxis; time: TimeAxis; ticks: number[] }) {
+const Frame = memo(function Frame({ g, value, rightAxis, time, ticks }: { g: Geometry; value: ValueAxis; rightAxis?: ValueAxis; time: TimeAxis; ticks: number[] }) {
   return (
     <g className="tnum" fontSize={FONT} fill="currentColor">
       {value.ticks.map((v) => {
@@ -359,6 +381,14 @@ const Frame = memo(function Frame({ g, value, time, ticks }: { g: Geometry; valu
               {value.format(v)}
             </text>
           </g>
+        )
+      })}
+      {rightAxis && g.yRight && rightAxis.ticks.map((v) => {
+        const y = g.yRight!(v)
+        return (
+          <text key={`r-${v}`} x={g.right + 8} y={y} textAnchor="start" dominantBaseline="central">
+            {rightAxis.format(v)}
+          </text>
         )
       })}
       {ticks.map((t) => (
@@ -381,7 +411,8 @@ function Cursor({ g, row, series }: { g: Geometry; row: Row; series: Series[] })
         if (s.kind === "band" || s.active === false) return null
         const v = row[s.key]
         if (typeof v !== "number") return null
-        return <circle key={s.key} cx={x} cy={g.y(v)} r={3} fill={s.stroke} stroke="var(--card)" strokeWidth={2} />
+        const yAt = s.axis === "right" && g.yRight ? g.yRight : g.y
+        return <circle key={s.key} cx={x} cy={yAt(v)} r={3} fill={s.stroke} stroke="var(--card)" strokeWidth={2} />
       })}
     </g>
   )

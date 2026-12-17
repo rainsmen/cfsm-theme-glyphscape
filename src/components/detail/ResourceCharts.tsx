@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useState, type PointerEvent } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { axisBytes, bytes, clockFor, rate } from "@/lib/format"
 import { t } from "@/lib/i18n"
-import { axisWidth, CHART_MARGIN, decimalAxis, isDense, keepTogether, Panel, pct, ReadoutLine, timeAxis, unitTick } from "./chart"
+import { axisWidth, CHART_MARGIN, isDense, keepTogether, Panel, pct, ReadoutLine, timeAxis, unitTick } from "./chart"
 import { Plot, type Row, type Series, type TimeAxis, type ValueAxis } from "./Plot"
 
 // The range a bucket reached above its mean, drawn behind the line. Edged
@@ -49,10 +49,6 @@ const netText = (r: Row) => {
   const tx = num(r.net_tx)
   return rx === undefined || tx === undefined ? t("无数据") : `${t("网络")} ↓ ${rate(rx)} ↑ ${rate(tx)}`
 }
-const diskText = (r: Row) => {
-  const used = num(r.disk_used)
-  return used === undefined ? t("无数据") : `${t("硬盘")} ${bytes(used)}`
-}
 const countText = (r: Row) => {
   const [tcp, udp, procs] = [num(r.tcp), num(r.udp), num(r.procs)]
   return tcp === undefined && procs === undefined ? t("无数据") : `TCP ${tcp ?? "—"} · UDP ${udp ?? "—"} · ${t("进程")} ${procs ?? "—"}`
@@ -87,7 +83,7 @@ export function ResourceSkeleton() {
   return (
     <div className={RESOURCE_GRID} aria-busy>
       <Skeleton className="h-[52px] lg:col-span-2" />
-      {Array.from({ length: 5 }, (_, i) => (
+      {Array.from({ length: 4 }, (_, i) => (
         <Skeleton key={i} className="h-[188px]" />
       ))}
     </div>
@@ -132,7 +128,7 @@ type Draw = {
 const across = (d: Draw, last: boolean) => (last && d.wide ? d.wide : d)
 
 /** Whether `d`'s last panel spans both columns: the grid widens a last panel in an even place (see `RESOURCE_GRID`). */
-const lastSpans = (d: Draw) => d.wide !== null && ((d.availability ? 1 : 0) + 4 + (d.has.counts ? 1 : 0)) % 2 === 0
+const lastSpans = (d: Draw) => d.wide !== null && ((d.availability ? 1 : 0) + 3 + (d.has.counts ? 1 : 0)) % 2 === 0
 
 /**
  * Runs `run` once the page is idle after the next frame, and returns how to
@@ -330,6 +326,7 @@ const MemoryPanel = memo(function MemoryPanel({ d }: { d: Draw }) {
  */
 const NetworkPanel = memo(function NetworkPanel({ d }: { d: Draw }) {
   const [readout, onActive] = useReadout(d, netText)
+  const { time } = across(d, !d.has.counts && lastSpans(d))
   // "/s" left off on a phone, where the axis is narrower and the title's peak
   // already says it is a rate.
   const value = useMemo(() => valueAxis(d.axes.rate, d.narrow ? rateTickNarrow : rateTick, d.narrow, "log"), [d.axes.rate, d.narrow])
@@ -342,29 +339,7 @@ const NetworkPanel = memo(function NetworkPanel({ d }: { d: Draw }) {
   ], [d.solo])
   return (
     <Panel title={d.peak.net ? `${t("网络")} · ${t("峰值")} ↓ ${rate(d.peak.net.rx)} ↑ ${rate(d.peak.net.tx)}` : t("网络")} keys={netKeys()} readout={readout}>
-      <Plot rows={d.rows} time={d.time} value={value} series={series} sync={syncOf(d.narrow)} onActive={onActive} label={t("网络速率")} />
-    </Panel>
-  )
-})
-
-/**
- * The disk it is filling, for the same reason as memory: a node using 2.7 % of
- * its disk draws along the top of the panel when the axis tracks the window's
- * own maximum.
- */
-const DiskPanel = memo(function DiskPanel({ d }: { d: Draw }) {
-  const [readout, onActive] = useReadout(d, diskText)
-  const { time } = across(d, !d.has.counts && lastSpans(d))
-  const value = useMemo(() => {
-    const disk = decimalAxis(d.diskTotal)
-    return valueAxis(disk, unitTick(disk.domain[1]), d.narrow)
-  }, [d.diskTotal, d.narrow])
-  const series = useMemo((): Series[] => [
-    { kind: "area", key: "disk_used", stroke: "var(--color-chart-4)", fillOpacity: 0.15, solo: d.solo.has("disk_used") },
-  ], [d.solo])
-  return (
-    <Panel title={`${t("硬盘")} · ${bytes(d.diskTotal)}`} readout={readout}>
-      <Plot rows={d.rows} time={time} value={value} series={series} sync={syncOf(d.narrow)} onActive={onActive} label={t("硬盘用量")} />
+      <Plot rows={d.rows} time={time} value={value} series={series} sync={syncOf(d.narrow)} onActive={onActive} label={t("网络速率")} />
     </Panel>
   )
 })
@@ -435,7 +410,7 @@ export const ResourceCharts = memo(function ResourceCharts({
     }),
     [rows, window, plot, widePlot, narrow, solo, axes, peak, has, availability, hours, memTotal, swapTotal, diskTotal, stage],
   )
-  const [cpu, memory, network, disk, counts] = useStages(draw, 5)
+  const [cpu, memory, network, counts] = useStages(draw, 4)
 
   // A frame after the last stage's commit, by when it is on screen.
   useEffect(() => {
@@ -450,8 +425,7 @@ export const ResourceCharts = memo(function ResourceCharts({
       {cpu ? <CpuPanel d={cpu} /> : <PanelSkeleton />}
       {memory ? <MemoryPanel d={memory} /> : <PanelSkeleton />}
       {network ? <NetworkPanel d={network} /> : <PanelSkeleton />}
-      {disk ? <DiskPanel d={disk} /> : <PanelSkeleton />}
-      {/* Whether there is a fifth panel at all follows the answer it would
+      {/* Whether there is a fourth panel at all follows the answer it would
           draw, so the grid does not change shape a stage early. */}
       {(counts ?? draw).has.counts && (counts ? <CountsPanel d={counts} /> : <PanelSkeleton />)}
     </div>

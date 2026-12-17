@@ -156,6 +156,7 @@ export interface GlyphscapeThemeOptions {
   footer?: string
   show_price?: boolean
   show_cost?: boolean
+  show_daily_traffic?: boolean
   primary_currency?: 'CNY' | 'USD'
   live_rates?: boolean
   show_ping?: boolean

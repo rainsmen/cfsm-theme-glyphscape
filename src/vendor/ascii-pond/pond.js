@@ -765,8 +765,8 @@ export function mount(target, options = {}) {
     drawnAt = now;
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    // Reduced motion keeps the pond alive but at a fifth of the speed.
-    acc += dt * o.speed * (reducedMotion.matches ? 0.2 : 1);
+    // Keep the pond moving at full configured speed regardless of system reduced-motion.
+    acc += dt * o.speed;
     let steps = 0;
     while (acc >= STEP && steps < MAX_STEPS) { pond.step(STEP); acc -= STEP; steps++; }
     if (steps === MAX_STEPS) acc = 0;
