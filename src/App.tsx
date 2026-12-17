@@ -462,6 +462,14 @@ export default function App() {
     [config.show_ping, config.ping_probes, config.ping_layout, config.ping_style, config.empty_ping_mode, probeLines, primaryConfig?.latency_window?.hours],
   )
 
+  const dailyTrafficSettings = useMemo(
+    () => ({
+      enabled: config.show_daily_traffic,
+      turnstileEnabled: Boolean(primaryConfig?.turnstile_enabled),
+    }),
+    [config.show_daily_traffic, primaryConfig?.turnstile_enabled],
+  )
+
   const [filters, setFilters] = useState<Filters>(() => {
     const sort = stored("glyphscape:sort")
     return { ...NO_FILTERS, sort: isSortKey(sort) ? sort : "default" }
@@ -573,13 +581,6 @@ export default function App() {
   const Detail = detailReady ?? LazyDetail
   const notice = config.notice.trim()
   const adminUrl = getAdminEntryUrl(getApiBases()[0])
-  const dailyTrafficSettings = useMemo(
-    () => ({
-      enabled: config.show_daily_traffic,
-      turnstileEnabled: Boolean(primaryConfig?.turnstile_enabled),
-    }),
-    [config.show_daily_traffic, primaryConfig?.turnstile_enabled],
-  )
 
   return (
     <PingConfig value={pingSettings}>
