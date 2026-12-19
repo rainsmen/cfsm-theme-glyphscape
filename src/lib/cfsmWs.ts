@@ -4,6 +4,7 @@ import { getWsUrl, isSameOrigin } from './cfsmConfig'
 import { getJwtToken } from './cfsmHttp'
 
 const LIVE_WINDOW_LIMIT = 24
+const DEFAULT_WINDOW_BUCKET_MS = 6 * 60_000
 
 const WINDOW_PROBE_FIELDS: ReadonlyArray<{
   windowKey: keyof Omit<LatencyWindowPoint, 'ts'>
@@ -26,6 +27,27 @@ export function normalizeTsMs(raw: unknown): number {
   const n = Number(raw || 0)
   if (!Number.isFinite(n) || n <= 0) return 0
   return n < 1e12 ? n * 1000 : n
+}
+
+function windowBucketMs(existingServer: Server, base: LatencyWindowPoint[]): number {
+  if (existingServer.sysConfig?.show_three_net_details === false) return 0
+  const lw = existingServer.sysConfig?.latency_window
+  if (lw && Number.isFinite(lw.hours) && lw.hours > 0 && Number.isFinite(lw.points) && lw.points > 0) {
+    return Math.max(60_000, Math.round((lw.hours * 3_600_000) / lw.points))
+  }
+  if (base.length >= 2) {
+    const diffs: number[] = []
+    for (let i = 1; i < base.length; i++) {
+      const d = normalizeTsMs(base[i].ts) - normalizeTsMs(base[i - 1].ts)
+      if (d > 0) diffs.push(d)
+    }
+    if (diffs.length) {
+      diffs.sort((a, b) => a - b)
+      const med = diffs[diffs.length >> 1]
+      if (med >= 60_000) return med
+    }
+  }
+  return DEFAULT_WINDOW_BUCKET_MS
 }
 
 function appendMetricWindowPoint(
@@ -61,7 +83,8 @@ function appendMetricWindowPoint(
   }
 
   const lastTs = base.length ? normalizeTsMs(base[base.length - 1].ts) : 0
-  if (tsMs <= lastTs && base.length > 0) {
+  const bucketMs = windowBucketMs(existingServer, base)
+  if (base.length > 0 && (tsMs <= lastTs || (bucketMs > 0 && tsMs - lastTs < bucketMs))) {
     const updated = [...base]
     const last = { ...updated[updated.length - 1] }
     for (const entry of WINDOW_PROBE_FIELDS) {

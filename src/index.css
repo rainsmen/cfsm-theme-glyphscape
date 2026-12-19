@@ -57,6 +57,26 @@
   --globe: #ece8e1;
   --globe-land: #3b3936;
   --marker: #c8623f;
+  /* Server card frame & traffic quota box. */
+  --card-frame-border: #262523;
+  --card-frame-shadow: #262523;
+  --q-ok-bg: #e7f3ea;
+  --q-ok-border: #4d8058;
+  --q-ok-bar: #4d8a5b;
+  --q-ok-ink: #1e3b25;
+  --q-warn-bg: #fff1b8;
+  --q-warn-border: #9a6d14;
+  --q-warn-bar: #eab308;
+  --q-warn-ink: #3d2a06;
+  --q-hot-bg: #ffe0d6;
+  --q-hot-border: #b84a32;
+  --q-hot-bar: #dc5b40;
+  --q-hot-ink: #4a170c;
+  --q-none-bg: #ebe8e2;
+  --q-none-border: #68635c;
+  --q-none-ink: #262523;
+  --q-track-bg: rgb(255 255 255 / 72%);
+  --q-track-border: rgb(0 0 0 / 28%);
 }
 
 .dark {
@@ -95,6 +115,25 @@
   --globe: #24221f;
   --globe-land: #e6ded4;
   --marker: #e8906f;
+  --card-frame-border: #d8d0c5;
+  --card-frame-shadow: #0d0c0b;
+  --q-ok-bg: color-mix(in srgb, #8db57c 15%, var(--card));
+  --q-ok-border: color-mix(in srgb, #8db57c 55%, var(--card));
+  --q-ok-bar: #8db57c;
+  --q-ok-ink: #e8f5e3;
+  --q-warn-bg: color-mix(in srgb, #dcb062 17%, var(--card));
+  --q-warn-border: color-mix(in srgb, #dcb062 60%, var(--card));
+  --q-warn-bar: #e2b857;
+  --q-warn-ink: #fcefd2;
+  --q-hot-bg: color-mix(in srgb, #e58a6c 18%, var(--card));
+  --q-hot-border: color-mix(in srgb, #e58a6c 65%, var(--card));
+  --q-hot-bar: #e57d5e;
+  --q-hot-ink: #ffe5dc;
+  --q-none-bg: var(--secondary);
+  --q-none-border: rgb(255 247 240 / 24%);
+  --q-none-ink: var(--foreground);
+  --q-track-bg: rgb(0 0 0 / 32%);
+  --q-track-border: rgb(255 255 255 / 18%);
 }
 
 /* The ghost realm's palettes (scene "wraith", lib/scene.ts): grey-green under an
@@ -137,6 +176,25 @@
   --globe: #cdd3d1;
   --globe-land: #1d2321;
   --marker: #2f5a92;
+  --card-frame-border: #151918;
+  --card-frame-shadow: #151918;
+  --q-ok-bg: #bfd5c9;
+  --q-ok-border: #2f6a4c;
+  --q-ok-bar: #2f6a4c;
+  --q-ok-ink: #10261b;
+  --q-warn-bg: #e5d8b2;
+  --q-warn-border: #6e5210;
+  --q-warn-bar: #a87d19;
+  --q-warn-ink: #2b1f05;
+  --q-hot-bg: #e4c1be;
+  --q-hot-border: #962f2f;
+  --q-hot-bar: #b23b3b;
+  --q-hot-ink: #380e0e;
+  --q-none-bg: #c2c8c6;
+  --q-none-border: #323937;
+  --q-none-ink: #151918;
+  --q-track-bg: rgb(255 255 255 / 72%);
+  --q-track-border: rgb(0 0 0 / 28%);
 }
 
 :root.wraith.dark {
@@ -174,6 +232,25 @@
   --globe: #101312;
   --globe-land: #d8dfdc;
   --marker: #b8d0ff;
+  --card-frame-border: #cdd4d1;
+  --card-frame-shadow: #000000;
+  --q-ok-bg: color-mix(in srgb, #7fc6a0 14%, var(--card));
+  --q-ok-border: color-mix(in srgb, #7fc6a0 52%, var(--card));
+  --q-ok-bar: #7fc6a0;
+  --q-ok-ink: #dff5ea;
+  --q-warn-bg: color-mix(in srgb, #d8b26a 16%, var(--card));
+  --q-warn-border: color-mix(in srgb, #d8b26a 58%, var(--card));
+  --q-warn-bar: #d8b26a;
+  --q-warn-ink: #f8eed8;
+  --q-hot-bg: color-mix(in srgb, #e07a7a 17%, var(--card));
+  --q-hot-border: color-mix(in srgb, #e07a7a 62%, var(--card));
+  --q-hot-bar: #e07a7a;
+  --q-hot-ink: #fce1e1;
+  --q-none-bg: var(--secondary);
+  --q-none-border: rgb(230 236 233 / 24%);
+  --q-none-ink: var(--foreground);
+  --q-track-bg: rgb(0 0 0 / 32%);
+  --q-track-border: rgb(255 255 255 / 18%);
 }
 
 @theme inline {

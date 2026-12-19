@@ -55,15 +55,20 @@ describe("NodeCard traffic reset", () => {
     return { host, draw, done: () => act(() => root.unmount()) }
   }
 
-  it("shows the days to the next reset with its Beijing Time date", () => {
+  it("shows the days to the next reset with its Beijing Time date and single-row metrics + remaining traffic", () => {
     const { host, draw, done } = mount()
-    draw(raw({ reset_day: 9 }))
+    draw(raw({ reset_day: 9, load_avg: "0.35 0.22 0.18" }))
     const mark = host.querySelector('[aria-label*="重置"]')
     expect(mark?.getAttribute("aria-label")).toBe("29 天后重置 · 2027-01-09 (北京时间)")
-    expect(mark?.textContent).toBe("29天")
+    expect(mark?.textContent).toBe("01-09 重置 · 剩 29 天")
     // The page's own hint, not the browser's: nothing on the card has a native title.
     expect(mark?.getAttribute("data-tip")).toBe("29 天后重置 · 2027-01-09 (北京时间)")
     expect(host.querySelector("[title]")).toBeNull()
+    expect(host.textContent).toContain("CPU 2 核")
+    expect(host.textContent).toContain("0.35")
+    expect(host.textContent).toContain("0.22/0.18")
+    expect(host.textContent).toContain("月流量")
+    expect(host.textContent).toContain("剩余")
     done()
   })
 
@@ -71,6 +76,8 @@ describe("NodeCard traffic reset", () => {
     const { host, draw, done } = mount()
     draw(raw({ reset_day: 0, traffic_limit: "0" }))
     expect(host.querySelector('[aria-label*="重置"]')).toBeNull()
+    expect(host.textContent).toContain("无配额")
+    expect(host.textContent).toContain("∞ 不限")
     done()
   })
 })

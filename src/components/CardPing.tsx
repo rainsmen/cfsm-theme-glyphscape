@@ -46,6 +46,8 @@ export type ProbeLine = {
   latest: number | null | undefined
   /** Latest packet loss percentage, null for timeout, undefined if unavailable. */
   loss: number | null | undefined
+  /** Average packet loss percentage across the 2h window slots, when available. */
+  avgLoss?: number | null | undefined
   slots: (number | null | undefined)[]
   slotTimes: (number | undefined)[]
   lossSlots?: (number | null | undefined)[]
@@ -282,6 +284,16 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
       }
     }
 
+    let avgLoss: number | null | undefined = loss
+    if (allowWindowBlocks && lossSlots.length > 0) {
+      const numericLoss = lossSlots.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+      if (numericLoss.length > 0) {
+        avgLoss = numericLoss.reduce((sum, v) => sum + v, 0) / numericLoss.length
+      } else if (lossSlots.some((v) => v === null)) {
+        avgLoss = null
+      }
+    }
+
     const answered = slots.filter((v): v is number => typeof v === "number" && Number.isFinite(v))
 
     return {
@@ -291,6 +303,7 @@ export function buildNodeProbeLines(node: Node, wanted: string): ProbeLine[] {
       route: c.key === 'ct' || c.key === 'cu' || c.key === 'cm' ? routeByKey.get(c.key) : undefined,
       latest,
       loss,
+      avgLoss,
       slots,
       slotTimes,
       lossSlots,
@@ -1214,26 +1227,42 @@ const lossLegend = () => t("绿 0% · 黄 <3% · 橙 3–10% · 红 ≥10% / 超
 /** One carrier per row, split into two equal columns: latency on the left, packet loss on the right. */
 function ProbePairRow({ line, hours, realtimeOnly = false }: { line: ProbeLine; hours: number; realtimeOnly?: boolean }) {
   const summary = probeSummary(line, hours, realtimeOnly)
+  const shownLoss = !realtimeOnly && line.avgLoss !== undefined ? line.avgLoss : line.loss
   const lossNum = typeof line.loss === "number" ? line.loss : 0
-  const lossSummary = `${line.name} · ${
-    line.loss === undefined
-      ? t("无丢包数据")
-      : line.loss === null
-        ? t("丢包 超时")
-        : `${t("丢包")} ${lossNum.toFixed(1)}%`
-  }\n${lossLegend()}`
+  let lossHeadline: string
+  if (!realtimeOnly && line.avgLoss !== undefined) {
+    const avgPart =
+      line.avgLoss === null
+        ? t("近 {n} 小时平均丢包 超时", { n: hours })
+        : t("近 {n} 小时平均丢包 {v}%", { n: hours, v: line.avgLoss.toFixed(1) })
+    const livePart =
+      line.loss === undefined
+        ? ""
+        : line.loss === null
+          ? ` · ${t("实时 超时")}`
+          : ` · ${t("实时 {v}%", { v: lossNum.toFixed(1) })}`
+    lossHeadline = `${avgPart}${livePart}`
+  } else {
+    lossHeadline =
+      line.loss === undefined
+        ? t("无丢包数据")
+        : line.loss === null
+          ? t("丢包 超时")
+          : `${t("丢包")} ${lossNum.toFixed(1)}%`
+  }
+  const lossSummary = `${line.name} · ${lossHeadline}\n${lossLegend()}`
 
   return (
     <div className="grid grid-cols-2 gap-x-3 text-xs" data-probe-pair={line.key}>
       <div className="min-w-0 space-y-1">
         <div className="flex min-h-[1.125rem] min-w-0 items-center gap-1">
           <span
-            className="flex min-w-0 items-center gap-1 text-muted-foreground transition-colors group-hover/ping:text-foreground"
+            className="flex min-w-0 items-center gap-1 font-bold text-foreground transition-colors group-hover/ping:text-foreground"
             data-tip={`${line.name}${line.route ? ` (${routeText(line.route)})` : ""} · ${summary}`}
           >
             <ProbeLabel line={line} grid={false} rowsNameMax="max-w-[5rem]" />
           </span>
-          <span className={cn("tnum ml-auto shrink-0 whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
+          <span className={cn("tnum ml-auto shrink-0 font-extrabold whitespace-nowrap", latencyTone(line.latest))} data-tip={summary}>
             <LatestValue line={line} showLoss={false} />
           </span>
         </div>
@@ -1241,9 +1270,9 @@ function ProbePairRow({ line, hours, realtimeOnly = false }: { line: ProbeLine; 
       </div>
       <div className="min-w-0 space-y-1">
         <div className="flex min-h-[1.125rem] min-w-0 items-center justify-between gap-1" data-tip={lossSummary}>
-          <span className="truncate text-[11px] text-muted-foreground/80">{t("丢包")}</span>
-          <span className={cn("tnum shrink-0 whitespace-nowrap", lossValueTone(line.loss))}>
-            {formatLossValue(line.loss)}
+          <span className="truncate text-[11px] font-bold text-muted-foreground">{t("丢包")}</span>
+          <span className={cn("tnum shrink-0 font-extrabold whitespace-nowrap", lossValueTone(shownLoss))}>
+            {formatLossValue(shownLoss)}
           </span>
         </div>
         <LossBlocks line={line} realtimeOnly={realtimeOnly} className="h-2" />
@@ -1313,7 +1342,7 @@ export const CardPing = memo(function CardPing({ node, onOpen }: { node: Node; o
   const extraRoutes = node.routes.filter((r) => !shownKeys.has(r.key))
 
   return (
-    <div className="mt-3 border-t pt-2">
+    <div className="mt-2.5 border-t border-dashed pt-2">
       <div
         role={clickable ? "button" : undefined}
         tabIndex={clickable ? 0 : undefined}

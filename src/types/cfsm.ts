@@ -31,6 +31,7 @@ export interface SysConfig {
   show_tf?: boolean
   show_three_net_details?: boolean
   long_history_points?: number
+  latency_window?: { points: number; hours: number }
   custom_ct_name?: string
   custom_cu_name?: string
   custom_cm_name?: string

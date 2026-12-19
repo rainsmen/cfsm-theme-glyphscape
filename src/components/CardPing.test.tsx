@@ -98,9 +98,44 @@ describe('CardPing two-column latency and loss blocks', () => {
     expect(pairs[0].textContent).toContain('35 ms')
     expect(pairs[0].textContent).toContain('0.0%')
     expect(pairs[1].textContent).toContain('48 ms')
-    expect(pairs[1].textContent).toContain('5.5%')
+    // 2-hour window average for CU: (2 + 5.5) / 2 = 3.75 -> 3.8%
+    expect(pairs[1].textContent).toContain('3.8%')
     // Both latency and loss 20-slot bars render inside each pair
     expect(pairs[0].querySelectorAll('[role="img"]')).toHaveLength(2)
+    act(() => root.unmount())
+  })
+
+  it('displays 2h average loss on the card header while preserving >=10% red blocks for 16% spikes', () => {
+    const now = Date.now()
+    const ping = Array.from({ length: 20 }, (_, i) => ({ ts: now - (19 - i) * 360_000, ct: 40 }))
+    const loss = Array.from({ length: 20 }, (_, i) => ({ ts: now - (19 - i) * 360_000, ct: i === 19 ? 16 : 0 }))
+    const node = serverToNode({
+      ...baseServer,
+      ping_ct: 40,
+      loss_ct: 16,
+      ping,
+      loss,
+      sysConfig: { show_three_net_details: true },
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    act(() => {
+      root.render(
+        <PingConfig.Provider value={{ show: true, probes: '', layout: 'rows', style: 'blocks', emptyMode: 'compact' }}>
+          <CardPing node={node} />
+        </PingConfig.Provider>,
+      )
+    })
+
+    const ctPair = host.querySelector('[data-probe-pair="ct"]')!
+    // 1 / 20 slots at 16% -> 0.8% average over 2 hours
+    expect(ctPair.textContent).toContain('0.8%')
+    const lossHeader = ctPair.querySelector('[data-tip*="平均丢包"]')
+    expect(lossHeader?.getAttribute('data-tip')).toContain('近 2 小时平均丢包 0.8%')
+    expect(lossHeader?.getAttribute('data-tip')).toContain('实时 16.0%')
+    expect(ctPair.innerHTML).toContain('bg-hot/85')
     act(() => root.unmount())
   })
 

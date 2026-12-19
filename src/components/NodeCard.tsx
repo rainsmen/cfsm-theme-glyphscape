@@ -1,18 +1,15 @@
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react"
-import { BackIcon, InIcon, OutIcon, TagIcon } from "@/components/icons"
+import { BackIcon, TagIcon } from "@/components/icons"
 
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import { Flag, hasFlag } from "@/components/Flag"
 import { CardPing, type OpenNode } from "@/components/CardPing"
-import { Meter } from "@/components/Meter"
-import { TrafficResetCompact } from "@/components/TrafficResetCompact"
 import { NodeLink } from "@/components/NodeLink"
 import { UnlockStrip } from "@/components/UnlockBadges"
-import { TRAFFIC_WARN } from "@/lib/filter"
 import type { Node } from "@/lib/api"
 import { convert, remaining, type Rates } from "@/lib/cost"
-import { bytes, cycle, daysUntil, FOREVER, money, nextTrafficReset, osName, pair, percent, rate, seenAt, sinceSeen, uptime } from "@/lib/format"
+import { bytes, cycle, daysUntil, FOREVER, money, nextTrafficReset, osName, pair, pct as formatPct, percent, rate, seenAt, sinceSeen, uptime } from "@/lib/format"
 import { getPublicAssetUrl } from "@/lib/cfsmConfig"
 import { t } from "@/lib/i18n"
 import { osIconFile } from "@/lib/osIcon"
@@ -77,7 +74,7 @@ const StatusBadge = memo(function StatusBadge({ word, label, full, tone }: { wor
   return (
     <Badge
       data-tip={full}
-      className={cn("tnum shrink-0 gap-1.5 font-normal", tone === "online" ? "text-foreground" : "text-muted-foreground")}
+      className={cn("tnum shrink-0 gap-1.5 font-bold", tone === "online" ? "text-foreground" : "text-muted-foreground")}
     >
       <span
         className={cn(
@@ -144,17 +141,30 @@ const OsIcon = memo(function OsIcon({ os, apiBase }: { os: string; apiBase?: str
   return <img src={src} alt="" data-tip={os} onError={() => setFailed(src)} className="size-3 shrink-0 object-contain" />
 })
 
-function trafficFoot(node: Node) {
-  return node.traffic_limit > 0
-    ? pair(monthUsage(node), node.traffic_limit)
-    : `${bytes(monthUsage(node))} · ${t(FOREVER)}`
+function trafficModeName(mode: string): string {
+  switch (mode) {
+    case "up":
+      return t("仅上行")
+    case "down":
+      return t("仅下行")
+    case "max":
+      return t("上下行取大")
+    default:
+      return t("双向")
+  }
+}
+
+function splitRate(bps: number): [string, string] {
+  const formatted = rate(bps)
+  const idx = formatted.lastIndexOf(" ")
+  return idx > 0 ? [formatted.slice(0, idx), formatted.slice(idx + 1)] : [formatted, ""]
 }
 
 function Expiry({ days }: { days: number | null }) {
-  if (days === null) return <span className="text-xs text-muted-foreground" data-tip={t("没有到期日")}>{t("长期")}</span>
+  if (days === null) return <span className="text-xs font-bold text-muted-foreground" data-tip={t("没有到期日")}>{t("长期")}</span>
   const tone = days < 0 ? "text-hot" : days <= 7 ? "text-warn" : "text-muted-foreground"
   return (
-    <span className={cn("tnum text-xs", tone)}>
+    <span className={cn("tnum text-xs font-bold", tone)}>
       {days < 0 ? t("已过期 {n} 天", { n: -days }) : days === 0 ? t("今天到期") : t("{n} 天后到期", { n: days })}
     </span>
   )
@@ -175,7 +185,7 @@ const Price = memo(function Price({ price, currency, billing_cycle, days, rates,
   const billed = node.price > 0 && code !== "CNY" && code !== "USD" ? convert(node.price, code, rates) : null
   const worth = left === null ? null : convert(left, code, rates)
   return (
-    <div className="mt-2.5 flex items-center justify-between gap-3 text-xs">
+    <div className="mt-2.5 flex items-center justify-between gap-3 border-t border-dashed pt-2 text-xs font-bold">
       <span
         className="tnum inline-flex min-w-0 items-center gap-1.5"
         data-tip={billed ? t("账单 {v}", { v: money(node.price, code) }) : undefined}
@@ -184,7 +194,7 @@ const Price = memo(function Price({ price, currency, billing_cycle, days, rates,
         {node.price > 0 ? (
           <span className="truncate">
             {billed ? `≈${pick(billed)}` : money(node.price, code)}
-            <span className="text-muted-foreground"> / {cycle(node.billing_cycle)}</span>
+            <span className="font-semibold text-muted-foreground"> / {cycle(node.billing_cycle)}</span>
           </span>
         ) : (
           <span className="text-muted-foreground">{t("免费")}</span>
@@ -195,8 +205,8 @@ const Price = memo(function Price({ price, currency, billing_cycle, days, rates,
           className="tnum inline-flex min-w-0 shrink-0 items-baseline gap-1.5"
           data-tip={`${t("剩余 {n} 天按当前价格折算", { n: days })}${worth ? `${t("：")}${money(worth.cny, "CNY")} ≈ ${money(worth.usd, "USD")}` : ""}`}
         >
-          <span className="text-muted-foreground">{t("剩余")}</span>
-          <span className="font-medium">{worth ? pick(worth) : money(left, code)}</span>
+          <span className="font-semibold text-muted-foreground">{t("剩余")}</span>
+          <span className="font-extrabold">{worth ? pick(worth) : money(left, code)}</span>
         </span>
       )}
     </div>
@@ -218,9 +228,9 @@ const CardHead = memo(function CardHead({ node, name, os, virt, arch, days, show
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-1.5">
           <Country node={node} />
-          <h3 className="truncate font-medium @max-[20rem]:text-[14px] @max-[20rem]:tracking-tight" data-tip={name} data-tip-overflow=""><NodeLink id={node.id}>{name}</NodeLink></h3>
+          <h3 className="truncate text-[15.5px] font-extrabold tracking-tight @max-[20rem]:text-[14px]" data-tip={name} data-tip-overflow=""><NodeLink id={node.id}>{name}</NodeLink></h3>
         </div>
-        <p className="mt-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+        <p className="mt-1 flex min-w-0 items-center gap-1 text-xs font-semibold text-muted-foreground">
           {os && <OsIcon os={os} apiBase={node.apiBase} />}
           <span
             className="truncate"
@@ -259,10 +269,34 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
   const reset = nextTrafficReset(node.traffic_reset_day)
   const resetDays = reset?.days
   const resetDate = reset?.date
-  const resetDetail = useMemo(
-    () => (resetDays !== undefined && resetDate ? <TrafficResetCompact days={resetDays} date={resetDate} /> : undefined),
-    [resetDays, resetDate],
-  )
+  const resetTitle =
+    resetDays !== undefined && resetDate
+      ? `${t("{n} 天后重置", { n: resetDays })} · ${resetDate} (${t("北京时间")})`
+      : undefined
+  const used = monthUsage(node)
+  const limit = node.traffic_limit
+  const usedPct = limit > 0 ? percent(used, limit) : null
+  const remain = limit > 0 ? limit - used : null
+  const quotaTier = usedPct === null ? "none" : usedPct >= 90 ? "hot" : usedPct >= 70 ? "warn" : "ok"
+  const quotaBoxCls =
+    quotaTier === "hot"
+      ? "border-(--q-hot-border) bg-(--q-hot-bg) text-(--q-hot-ink)"
+      : quotaTier === "warn"
+        ? "border-(--q-warn-border) bg-(--q-warn-bg) text-(--q-warn-ink)"
+        : quotaTier === "none"
+          ? "border-(--q-none-border) bg-(--q-none-bg) text-(--q-none-ink)"
+          : "border-(--q-ok-border) bg-(--q-ok-bg) text-(--q-ok-ink)"
+  const quotaBarCls =
+    quotaTier === "hot" ? "bg-(--q-hot-bar)" : quotaTier === "warn" ? "bg-(--q-warn-bar)" : "bg-(--q-ok-bar)"
+
+  const memPct = m ? percent(m.mem_used, m.mem_total) : null
+  const diskPct = m ? percent(m.disk_used, m.disk_total) : null
+  const cpuHot = !!m && m.cpu >= 90
+  const memHot = memPct !== null && memPct >= 90
+  const diskHot = diskPct !== null && diskPct >= 90
+  const [txVal, txUnit] = m ? splitRate(m.net_tx) : ["—", ""]
+  const [rxVal, rxUnit] = m ? splitRate(m.net_rx) : ["—", ""]
+
   const offline = !node.online && deployed(node)
   const status = statusOf(node)
   const cardRef = useRef<HTMLDivElement>(null)
@@ -298,9 +332,11 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
       onMouseDown={(e) => e.button === 1 && e.preventDefault()}
       data-node={node.id}
       className={cn(
-        "@container min-w-0 cursor-pointer flex-col p-4 transition-colors outline-none hover:border-ring focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "@container min-w-0 cursor-pointer flex-col rounded-[11px] border-2 p-4 shadow-[3px_3px_0_var(--card-frame-shadow)] transition-[transform,box-shadow,border-color] outline-none hover:-translate-x-px hover:-translate-y-px hover:shadow-[4px_4px_0_var(--card-frame-shadow)] focus-visible:ring-[3px] focus-visible:ring-ring/50",
         "[content-visibility:auto] [contain-intrinsic-block-size:auto_330px]",
-        offline ? "border-hot/40 bg-(--offline-card) [--offline-card:color-mix(in_srgb,var(--hot)_5%,var(--card))]" : "bg-card",
+        offline
+          ? "border-hot/70 bg-(--offline-card) [--offline-card:color-mix(in_srgb,var(--hot)_5%,var(--card))]"
+          : "border-(--card-frame-border) bg-card",
       )}
       role="button"
       tabIndex={0}
@@ -321,7 +357,7 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
 
       {(node.public_remark || remarks) && (
         <p
-          className={cn("mt-2 h-4 truncate text-xs text-muted-foreground", !node.public_remark && "max-sm:hidden")}
+          className={cn("mt-2 h-4 truncate text-xs font-semibold text-muted-foreground", !node.public_remark && "max-sm:hidden")}
           data-tip={node.public_remark || undefined}
           data-tip-overflow=""
           aria-hidden={node.public_remark ? undefined : true}
@@ -336,91 +372,155 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
           {/* inert: out of the tab order, the pointer and the accessibility tree at once,
               so the latency block's own button cannot be reached under the blur. */}
           <div inert={offline} className={cn("flex flex-1 flex-col", offline && "blur-[4px] grayscale opacity-45 select-none")}>
-          <div className="mt-4 mb-4 grid grid-cols-2 gap-x-4 gap-y-4">
-            <Meter
-              label={t("CPU {n} 核", { n: node.cpu_cores })}
-              pct={m ? m.cpu : null}
-              foot={m ? t("负载 {v}", { v: m.load.map((n) => n.toFixed(2)).join(" ") }) : "—"}
-            />
-            <Meter
-              label={t("内存")}
-              pct={m ? percent(m.mem_used, m.mem_total) : null}
-              foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
-            />
-            <Meter
-              label={t("硬盘")}
-              pct={m ? percent(m.disk_used, m.disk_total) : null}
-              foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
-            />
-            {showTf ? (
-              <Meter
-                label={t("流量")}
-                pct={node.traffic_limit > 0 ? percent(monthUsage(node), node.traffic_limit) : null}
-                empty={t(FOREVER)}
-                warn={TRAFFIC_WARN}
-                foot={trafficFoot(node)}
-                labelDetail={resetDetail}
-              />
-            ) : (
-              <Meter
-                label={t("连接")}
-                pct={null}
-                empty={m ? `${m.tcp} / ${m.udp}` : "—"}
-                foot={m ? `${t("进程")} ${m.procs}` : "—"}
-              />
-            )}
+          <div className="mt-3 grid grid-cols-[max-content_minmax(0,1fr)_minmax(0,1fr)_max-content] items-start gap-x-3 @max-[21rem]:gap-x-2">
+            <div className="flex flex-col leading-tight">
+              <span className="text-[11px] font-bold whitespace-nowrap text-muted-foreground">{t("CPU {n} 核", { n: node.cpu_cores })}</span>
+              <span className={cn("tnum mt-1 text-[20px] leading-none font-extrabold tracking-tight @max-[21rem]:text-[18px]", cpuHot && "text-hot")}>
+                {m ? formatPct(m.cpu < 10 ? m.cpu.toFixed(1) : Math.round(m.cpu)) : "—"}
+              </span>
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex items-baseline justify-between gap-1 leading-tight">
+                <span className="truncate text-[11px] font-bold text-muted-foreground">{t("内存")}</span>
+                <span className={cn("tnum shrink-0 text-[13px] font-extrabold", memHot && "text-hot")}>
+                  {memPct === null ? "—" : formatPct(memPct < 10 ? memPct.toFixed(1) : Math.round(memPct))}
+                </span>
+              </div>
+              <div className="my-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn("h-full w-full rounded-full transition-transform duration-500", memHot ? "bg-hot" : "bg-blue-500 dark:bg-blue-400")}
+                  style={{ transform: `translateX(${(memPct === null ? 0 : Math.min(100, Math.max(0, memPct))) - 100}%)` }}
+                />
+              </div>
+              <div className="tnum truncate text-[11px] font-semibold text-muted-foreground">
+                {m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
+              </div>
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex items-baseline justify-between gap-1 leading-tight">
+                <span className="truncate text-[11px] font-bold text-muted-foreground">{t("硬盘")}</span>
+                <span className={cn("tnum shrink-0 text-[13px] font-extrabold", diskHot && "text-hot")}>
+                  {diskPct === null ? "—" : formatPct(diskPct < 10 ? diskPct.toFixed(1) : Math.round(diskPct))}
+                </span>
+              </div>
+              <div className="my-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn("h-full w-full rounded-full transition-transform duration-500", diskHot ? "bg-hot" : "bg-teal-500 dark:bg-teal-400")}
+                  style={{ transform: `translateX(${(diskPct === null ? 0 : Math.min(100, Math.max(0, diskPct))) - 100}%)` }}
+                />
+              </div>
+              <div className="tnum truncate text-[11px] font-semibold text-muted-foreground">
+                {m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
+              </div>
+            </div>
+
+            <div className="text-right leading-tight" data-tip={t("1 / 5 / 15 分钟系统负载")}>
+              <span className="block text-[11px] font-bold text-muted-foreground">{t("负载")}</span>
+              <span className="tnum mt-0.5 block text-[14px] font-extrabold">{m ? m.load[0].toFixed(2) : "—"}</span>
+              <span className="tnum mt-0.5 block text-[10.5px] font-semibold text-muted-foreground">
+                {m ? `${m.load[1].toFixed(2)}/${m.load[2].toFixed(2)}` : "—"}
+              </span>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t pt-4 text-xs">
-            <span className="tnum inline-flex items-center gap-1.5">
-              <OutIcon className="size-3 shrink-0 text-tx" />
-              {m ? rate(m.net_tx) : "—"}
-            </span>
-            <span className="tnum inline-flex items-center gap-1.5">
-              <InIcon className="size-3 shrink-0 text-rx" />
-              {m ? rate(m.net_rx) : "—"}
-            </span>
-            {showTf ? (
-              <>
-                <span className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
-                  <OutIcon className="size-3 shrink-0" />
-                  <span className="truncate">{t("本周期出站")} {bytes(node.month_tx)}</span>
+          {showTf && (
+            <div className={cn("mt-3 rounded-lg border-[1.5px] px-2.5 py-2", quotaBoxCls)}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="inline-flex min-w-0 items-baseline gap-1.5 text-xs font-bold">
+                  <span className="shrink-0">{t("月流量")}</span>
+                  <strong className="tnum truncate text-[13.5px] font-extrabold">
+                    {limit > 0 ? pair(used, limit) : bytes(used)}
+                  </strong>
                 </span>
-                <span className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
-                  <InIcon className="size-3 shrink-0" />
-                  <span className="truncate">{t("本周期入站")} {bytes(node.month_rx)}</span>
+                <span className="tnum shrink-0 text-[13.5px] font-extrabold">
+                  {usedPct !== null ? formatPct(usedPct.toFixed(1)) : t("无配额")}
                 </span>
-                {dailyCfg.enabled && (
-                  <>
-                    <span
-                      className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
-                      data-tip={dailyTip}
-                    >
-                      <OutIcon className="size-3 shrink-0" />
-                      <span className="truncate">{t("当日出站")} {dailyTraffic?.hasSamples ? bytes(dailyTraffic.up) : "—"}</span>
-                    </span>
-                    <span
-                      className="tnum inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"
-                      data-tip={dailyTip}
-                    >
-                      <InIcon className="size-3 shrink-0" />
-                      <span className="truncate">{t("当日入站")} {dailyTraffic?.hasSamples ? bytes(dailyTraffic.down) : "—"}</span>
-                    </span>
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
-                  <OutIcon className="size-3 shrink-0" />
-                  {t("累计")} {bytes(node.total_tx)}
+              </div>
+              {usedPct !== null ? (
+                <div className="my-1.5 h-[7px] w-full overflow-hidden rounded-full border border-(--q-track-border) bg-(--q-track-bg)">
+                  <div
+                    className={cn("h-full w-full rounded-full transition-transform duration-500", quotaBarCls)}
+                    style={{ transform: `translateX(${Math.min(100, Math.max(0, usedPct)) - 100}%)` }}
+                  />
+                </div>
+              ) : (
+                <div className="h-1" />
+              )}
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="min-w-0 truncate text-[11px] font-bold opacity-90">
+                  {trafficModeName(node.traffic_mode)}
+                  {resetDate && resetDays !== undefined && (
+                    <>
+                      {" · "}
+                      <span className="tnum" data-tip={resetTitle} aria-label={resetTitle}>
+                        {resetDate.slice(5)} {t("重置")} · {t("剩 {n} 天", { n: resetDays })}
+                      </span>
+                    </>
+                  )}
                 </span>
-                <span className="tnum inline-flex items-center gap-1.5 text-muted-foreground">
-                  <InIcon className="size-3 shrink-0" />
-                  {t("累计")} {bytes(node.total_rx)}
+                <span className="tnum shrink-0 text-[12.5px] font-extrabold whitespace-nowrap">
+                  {remain === null
+                    ? `∞ ${t(FOREVER)}`
+                    : remain >= 0
+                      ? `${t("剩余")} ${bytes(remain)}`
+                      : `${t("超额")} ${bytes(-remain)}`}
                 </span>
-              </>
-            )}
+              </div>
+            </div>
+          )}
+
+          <div className="mt-2.5 grid grid-cols-2 gap-x-3 border-t border-dashed pt-2.5 text-xs">
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="shrink-0 font-bold text-muted-foreground">{t("上行")}</span>
+                <span className="tnum inline-flex items-baseline gap-0.5 font-extrabold text-tx whitespace-nowrap">
+                  {m ? (
+                    <>
+                      <span>↑</span>
+                      <span className="text-[17px] leading-none @max-[21rem]:text-[15px]">{txVal}</span>
+                      {txUnit && <span className="text-[11px] font-bold">{txUnit}</span>}
+                    </>
+                  ) : "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-muted-foreground">
+                <span className="truncate">{showTf ? t("本周期出站") : t("累计")}</span>
+                <strong className="tnum shrink-0 font-extrabold text-foreground">{bytes(showTf ? node.month_tx : node.total_tx)}</strong>
+              </div>
+              {showTf && dailyCfg.enabled && (
+                <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-muted-foreground" data-tip={dailyTip}>
+                  <span className="truncate">{t("当日出站")}</span>
+                  <strong className="tnum shrink-0 font-extrabold text-foreground">{dailyTraffic?.hasSamples ? bytes(dailyTraffic.up) : "—"}</strong>
+                </div>
+              )}
+            </div>
+
+            <div className="min-w-0 space-y-1 border-l border-dashed pl-3">
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="shrink-0 font-bold text-muted-foreground">{t("下行")}</span>
+                <span className="tnum inline-flex items-baseline gap-0.5 font-extrabold text-rx whitespace-nowrap">
+                  {m ? (
+                    <>
+                      <span>↓</span>
+                      <span className="text-[17px] leading-none @max-[21rem]:text-[15px]">{rxVal}</span>
+                      {rxUnit && <span className="text-[11px] font-bold">{rxUnit}</span>}
+                    </>
+                  ) : "—"}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-muted-foreground">
+                <span className="truncate">{showTf ? t("本周期入站") : t("累计")}</span>
+                <strong className="tnum shrink-0 font-extrabold text-foreground">{bytes(showTf ? node.month_rx : node.total_rx)}</strong>
+              </div>
+              {showTf && dailyCfg.enabled && (
+                <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-muted-foreground" data-tip={dailyTip}>
+                  <span className="truncate">{t("当日入站")}</span>
+                  <strong className="tnum shrink-0 font-extrabold text-foreground">{dailyTraffic?.hasSamples ? bytes(dailyTraffic.down) : "—"}</strong>
+                </div>
+              )}
+            </div>
           </div>
           {node.unlock && <UnlockStrip info={node.unlock} className="mt-2.5" />}
           <CardPing node={node} onOpen={onOpen} />
