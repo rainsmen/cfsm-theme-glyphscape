@@ -77,6 +77,11 @@
   --q-none-ink: #262523;
   --q-track-bg: rgb(255 255 255 / 72%);
   --q-track-border: rgb(0 0 0 / 28%);
+  /* Real-time speed tiers: B/s green -> KB/s amber -> MB/s orange -> GB/s+ red. */
+  --speed-idle: #2f8f5b;
+  --speed-low: #c58216;
+  --speed-high: #d96824;
+  --speed-max: #cf3b32;
 }
 
 .dark {
@@ -134,6 +139,10 @@
   --q-none-ink: var(--foreground);
   --q-track-bg: rgb(0 0 0 / 32%);
   --q-track-border: rgb(255 255 255 / 18%);
+  --speed-idle: #57ab5a;
+  --speed-low: #e0b341;
+  --speed-high: #e88640;
+  --speed-max: #f47067;
 }
 
 /* The ghost realm's palettes (scene "wraith", lib/scene.ts): grey-green under an
@@ -195,6 +204,10 @@
   --q-none-ink: #151918;
   --q-track-bg: rgb(255 255 255 / 72%);
   --q-track-border: rgb(0 0 0 / 28%);
+  --speed-idle: #1f6e45;
+  --speed-low: #8c5a08;
+  --speed-high: #a84812;
+  --speed-max: #a82824;
 }
 
 :root.wraith.dark {
@@ -251,6 +264,10 @@
   --q-none-ink: var(--foreground);
   --q-track-bg: rgb(0 0 0 / 32%);
   --q-track-border: rgb(255 255 255 / 18%);
+  --speed-idle: #5ec27a;
+  --speed-low: #e5bc4f;
+  --speed-high: #eb8c47;
+  --speed-max: #f4746c;
 }
 
 @theme inline {
@@ -283,6 +300,10 @@
   --color-rx: var(--rx);
   --color-tx: var(--tx);
   --color-marker: var(--marker);
+  --color-speed-idle: var(--speed-idle);
+  --color-speed-low: var(--speed-low);
+  --color-speed-high: var(--speed-high);
+  --color-speed-max: var(--speed-max);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -448,8 +469,12 @@
 @property --globe { syntax: "<color>"; inherits: true; initial-value: #ece8e1; }
 @property --globe-land { syntax: "<color>"; inherits: true; initial-value: #3b3936; }
 @property --marker { syntax: "<color>"; inherits: true; initial-value: #c8623f; }
+@property --speed-idle { syntax: "<color>"; inherits: true; initial-value: #2f8f5b; }
+@property --speed-low { syntax: "<color>"; inherits: true; initial-value: #c58216; }
+@property --speed-high { syntax: "<color>"; inherits: true; initial-value: #d96824; }
+@property --speed-max { syntax: "<color>"; inherits: true; initial-value: #cf3b32; }
 :root.palette-fade {
-  transition-property: --background, --foreground, --card, --card-foreground, --popover, --primary, --primary-foreground, --secondary, --secondary-foreground, --muted, --muted-foreground, --accent, --accent-foreground, --border, --ring, --hot, --destructive, --warn, --online, --offline, --ink, --rx, --tx, --chart-1, --chart-2, --chart-3, --chart-4, --chart-5, --chart-6, --chart-7, --chart-8, --globe, --globe-land, --marker;
+  transition-property: --background, --foreground, --card, --card-foreground, --popover, --primary, --primary-foreground, --secondary, --secondary-foreground, --muted, --muted-foreground, --accent, --accent-foreground, --border, --ring, --hot, --destructive, --warn, --online, --offline, --ink, --rx, --tx, --chart-1, --chart-2, --chart-3, --chart-4, --chart-5, --chart-6, --chart-7, --chart-8, --globe, --globe-land, --marker, --speed-idle, --speed-low, --speed-high, --speed-max;
   transition-duration: 560ms;
   transition-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
 }

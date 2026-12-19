@@ -40,16 +40,34 @@ function useRoll(target: number, ms = 550): number {
   return still ? target : shown
 }
 
-function RollingFigure({ value, format, className }: { value: number; format: (n: number) => string; className?: string }) {
-  return <Figure text={format(useRoll(value))} className={className} />
+export function speedTierClass(unit: string): string {
+  switch (unit) {
+    case "B/s":
+      return "text-speed-idle"
+    case "KB/s":
+      return "text-speed-low"
+    case "MB/s":
+      return "text-speed-high"
+    case "GB/s":
+    case "TB/s":
+    case "PB/s":
+      return "text-speed-max"
+    default:
+      return ""
+  }
 }
 
-function Figure({ text, className }: { text: string; className?: string }) {
+function RollingFigure({ value, format, className, speedTone = false }: { value: number; format: (n: number) => string; className?: string; speedTone?: boolean }) {
+  return <Figure text={format(useRoll(value))} className={className} speedTone={speedTone} />
+}
+
+function Figure({ text, className, speedTone = false }: { text: string; className?: string; speedTone?: boolean }) {
   const at = text.lastIndexOf(" ")
+  const unit = at >= 0 ? text.slice(at + 1) : ""
   return (
-    <span className={cn("tnum whitespace-nowrap", className)}>
+    <span className={cn("tnum whitespace-nowrap", speedTone && speedTierClass(unit), className)}>
       {at < 0 ? text : text.slice(0, at)}
-      {at >= 0 && <span className="ml-1 text-[0.5em] font-normal text-muted-foreground">{text.slice(at + 1)}</span>}
+      {at >= 0 && <span className="ml-1 text-[0.5em] font-semibold text-muted-foreground">{unit}</span>}
     </span>
   )
 }
@@ -117,9 +135,9 @@ function Wake({ ids }: { ids: string[] }) {
 function Stat({ label, children, foot, wide = false, row = false }: { label: string; children: React.ReactNode; foot?: React.ReactNode; wide?: boolean; row?: boolean }) {
   return (
     <div className={cn("min-w-0 sm:min-w-[8.5rem] sm:border-l sm:pl-5 sm:first:border-l-0 sm:first:pl-0", wide ? "col-span-2 sm:flex-[1.5]" : row ? "col-span-2 sm:flex-1" : "sm:flex-1")}>
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-lg/tight font-medium sm:mt-1.5">{children}</dd>
-      {foot && <dd className="tnum mt-1 truncate text-xs text-muted-foreground">{foot}</dd>}
+      <dt className="text-xs font-bold text-muted-foreground">{label}</dt>
+      <dd className="mt-1 text-lg/tight font-bold sm:mt-1.5">{children}</dd>
+      {foot && <dd className="tnum mt-1 truncate text-xs font-bold text-muted-foreground">{foot}</dd>}
     </div>
   )
 }
@@ -281,11 +299,16 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
           { label: tk("实时上行"), value: now.tx, Icon: OutIcon, tone: "text-tx" },
         ].map(({ label, value, Icon, tone }) => (
           <div key={label}>
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-muted-foreground">
               <Icon className={cn("size-3.5", tone)} />
               {t(label)}
             </div>
-            <RollingFigure value={value} format={rate} className="mt-1.5 block text-3xl/none font-medium tracking-tight sm:text-5xl/none" />
+            <RollingFigure
+              value={value}
+              format={rate}
+              speedTone
+              className="mt-1.5 block text-3xl/none font-bold tracking-tight sm:text-5xl/none"
+            />
           </div>
         ))}
       </div>

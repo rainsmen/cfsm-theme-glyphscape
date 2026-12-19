@@ -18,14 +18,16 @@ const hidden = { sysConfig: { show_tf: false } }
 
 describe("Hero monthly traffic", () => {
   let mod: typeof import("@/components/Hero")
+  let api: typeof import("@/lib/api")
   let adapter: typeof import("@/lib/cfsmAdapter")
   let dom: typeof import("react-dom/client")
 
   beforeAll(async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
-    ;[mod, adapter, dom] = await Promise.all([
+    ;[mod, api, adapter, dom] = await Promise.all([
       import("@/components/Hero"),
+      import("@/lib/api"),
       import("@/lib/cfsmAdapter"),
       import("react-dom/client"),
     ])
@@ -72,5 +74,79 @@ describe("Hero monthly traffic", () => {
 
   it("keeps it while there are no nodes yet", () => {
     expect(traffic([])).not.toBeNull()
+  })
+
+  it("maps speed units to tiered color classes", () => {
+    expect(mod.speedTierClass("B/s")).toBe("text-speed-idle")
+    expect(mod.speedTierClass("KB/s")).toBe("text-speed-low")
+    expect(mod.speedTierClass("MB/s")).toBe("text-speed-high")
+    expect(mod.speedTierClass("GB/s")).toBe("text-speed-max")
+    expect(mod.speedTierClass("TB/s")).toBe("text-speed-max")
+    expect(mod.speedTierClass("PB/s")).toBe("text-speed-max")
+    expect(mod.speedTierClass("")).toBe("")
+  })
+
+  it("colors realtime speeds by tier, keeps size, and bolds overview stats", () => {
+    const host = document.createElement("div")
+    document.body.append(host)
+    const root = dom.createRoot(host)
+    const nodes = [
+      adapter.serverToNode(
+        raw("speed-test", {
+          net_in_speed: 15 * 1024 * 1024,
+          net_out_speed: 256 * 1024,
+        }),
+      ),
+    ]
+    api.sample(nodes)
+    act(() =>
+      root.render(
+        <mod.Hero
+          nodes={nodes}
+          scope={nodes}
+          region={null}
+          onRegion={() => {}}
+          summary
+          globe={false}
+          cost
+          rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
+          primary="CNY"
+        />,
+      ),
+    )
+
+    const rxLabel = [...host.querySelectorAll("div")].find((el) => el.textContent === "实时下行")
+    const rxFigure = rxLabel?.nextElementSibling
+    expect(rxFigure?.className).toContain("text-speed-high")
+    expect(rxFigure?.className).toContain("font-bold")
+    expect(rxFigure?.className).toContain("text-3xl/none")
+    expect(rxFigure?.className).toContain("sm:text-5xl/none")
+    const rxUnit = rxFigure?.querySelector("span")
+    expect(rxUnit?.textContent).toBe("MB/s")
+    expect(rxUnit?.className).toContain("font-semibold")
+
+    const txLabel = [...host.querySelectorAll("div")].find((el) => el.textContent === "实时上行")
+    const txFigure = txLabel?.nextElementSibling
+    expect(txFigure?.className).toContain("text-speed-low")
+    expect(txFigure?.className).toContain("font-bold")
+    expect(txFigure?.querySelector("span")?.textContent).toBe("KB/s")
+
+    for (const label of ["本月流量", "月均支出", "剩余价值", "最近到期"]) {
+      const dt = [...host.querySelectorAll("dt")].find((el) => el.textContent === label)
+      expect(dt, `missing dt for ${label}`).toBeTruthy()
+      expect(dt?.className).toContain("font-bold")
+      const dds = [...(dt?.parentElement?.querySelectorAll("dd") ?? [])]
+      expect(dds.length).toBeGreaterThan(0)
+      for (const dd of dds) {
+        expect(dd.className).toContain("font-bold")
+      }
+      if (label === "本月流量") {
+        const foot = dds.find((dd) => dd.textContent?.includes("累计"))
+        expect(foot?.className).toContain("font-bold")
+      }
+    }
+
+    act(() => root.unmount())
+    host.remove()
   })
 })
