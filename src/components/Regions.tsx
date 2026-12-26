@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, useSyncExternalStore } from "react"
+import { Component, lazy, Suspense, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 
 import { Flag } from "@/components/Flag"
 import type { Marker } from "@/components/Globe"
@@ -7,15 +7,21 @@ import { countryName, placeOf } from "@/lib/countries"
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/i18n"
 
-/**
- * The globe, and the land it draws, in a file of their own: 21 kB the first
- * paint does not wait on. Fetched as soon as this module runs, alongside the
- * page's own first render, so it is usually there before the summary is; until
- * then an empty square of the globe's own size holds its place.
- */
-const globeFile = import("@/components/Globe")
-const Globe = lazy(() => globeFile.then((m) => ({ default: m.Globe })))
+// Start the import inside React so a rejected chunk is caught by GlobeBoundary.
+const Globe = lazy(() => import("@/components/Globe").then((m) => ({ default: m.Globe })))
 const GLOBE_BOX = "mx-auto aspect-square w-full max-w-[9.5rem] sm:max-w-[17rem] lg:max-w-[19rem]"
+
+class GlobeBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
 
 /** How many countries are listed before the rest fold behind a count. */
 const SHOWN = 8
@@ -81,9 +87,11 @@ export function Regions({ nodes, selected, onPick }: {
 
   return (
     <div data-pond-avoid="" data-sky-ignore="" className="flex min-w-0 flex-col items-center gap-3 sm:gap-4 lg:w-[28.5rem]">
-      <Suspense fallback={<div className={GLOBE_BOX} aria-hidden />}>
-        <Globe markers={markers} selected={selected} onPick={onPick} />
-      </Suspense>
+      <GlobeBoundary>
+        <Suspense fallback={<div className={GLOBE_BOX} aria-hidden />}>
+          <Globe markers={markers} selected={selected} onPick={onPick} />
+        </Suspense>
+      </GlobeBoundary>
       {regions.length > 0 && (
         // Below sm, one row that scrolls sideways (bleeding to the screen's
         // edges, so a chip cut off there says there are more), rather than
