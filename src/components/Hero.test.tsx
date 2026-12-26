@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react"
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
-import type { Server } from "@/types/cfsm"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import type { HistoryMetricRow, Server } from "@/types/cfsm"
 
 const raw = (id: string, over: Partial<Record<keyof Server, unknown>> = {}) =>
   ({
@@ -20,19 +20,43 @@ describe("Hero monthly traffic", () => {
   let mod: typeof import("@/components/Hero")
   let api: typeof import("@/lib/api")
   let adapter: typeof import("@/lib/cfsmAdapter")
+  let format: typeof import("@/lib/format")
+  let todayTraffic: typeof import("@/lib/todayTraffic")
   let dom: typeof import("react-dom/client")
+  const fetchServerHistoryMock = vi.fn<
+    (id: string, hours: number, baseUrl: string, turnstileEnabled: boolean) => Promise<{ status: number; data?: HistoryMetricRow[]; error?: string }>
+  >()
 
   beforeAll(async () => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
-    ;[mod, api, adapter, dom] = await Promise.all([
+    vi.doMock("@/lib/cfsmApi", async (importOriginal) => {
+      const orig = await importOriginal<typeof import("@/lib/cfsmApi")>()
+      return {
+        ...orig,
+        fetchServerHistory: fetchServerHistoryMock,
+      }
+    })
+    ;[mod, api, adapter, format, todayTraffic, dom] = await Promise.all([
       import("@/components/Hero"),
       import("@/lib/api"),
       import("@/lib/cfsmAdapter"),
+      import("@/lib/format"),
+      import("@/lib/todayTraffic"),
       import("react-dom/client"),
     ])
   })
-  afterAll(() => vi.unstubAllGlobals())
+  beforeEach(() => {
+    fetchServerHistoryMock.mockReset()
+    todayTraffic.resetTodayTrafficStoreForTest()
+  })
+  afterEach(() => {
+    todayTraffic.resetTodayTrafficStoreForTest()
+  })
+  afterAll(() => {
+    vi.doUnmock("@/lib/cfsmApi")
+    vi.unstubAllGlobals()
+  })
 
   /** The traffic stat's text, or null when it is not drawn. */
   const traffic = (servers: Server[]) => {
@@ -145,6 +169,140 @@ describe("Hero monthly traffic", () => {
         expect(foot?.className).toContain("font-bold")
       }
     }
+
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it("renders red-highlighted 当日流量 to the left of 本月流量, aggregates metered nodes with live counters, and separates rows", async () => {
+    const GiB = 1024 ** 3
+    const dayStart = format.beijingDayStartMs(Date.now())
+    fetchServerHistoryMock.mockImplementation(async (id) => {
+      if (id === "a") {
+        return {
+          status: 200,
+          data: [
+            { timestamp: dayStart, net_rx_monthly: 4 * GiB, net_tx_monthly: 1 * GiB },
+            { timestamp: dayStart + 60_000, net_rx_monthly: 5 * GiB, net_tx_monthly: 1.5 * GiB },
+          ],
+        }
+      }
+      if (id === "b") {
+        return {
+          status: 200,
+          data: [
+            { timestamp: dayStart, net_rx_monthly: 10 * GiB, net_tx_monthly: 10 * GiB },
+            { timestamp: dayStart + 60_000, net_rx_monthly: 15 * GiB, net_tx_monthly: 15 * GiB },
+          ],
+        }
+      }
+      return { status: 200, data: [] }
+    })
+
+    const servers = [
+      // Live counter is +1 GiB rx and +0.5 GiB tx ahead of last history sample -> total today: 2 GiB down, 1 GiB up, sum 3 GiB.
+      raw("a", { net_rx_monthly: 6 * GiB, net_tx_monthly: 2 * GiB }),
+      // Hidden-traffic site must be excluded from both 当日流量 and fetch requests.
+      raw("b", { ...hidden, net_rx_monthly: 20 * GiB, net_tx_monthly: 20 * GiB }),
+    ]
+    const nodes = servers.map((s) => adapter.serverToNode(s))
+    const host = document.createElement("div")
+    document.body.append(host)
+    const root = dom.createRoot(host)
+
+    await act(async () => {
+      root.render(
+        <todayTraffic.DailyTrafficConfig value={{ enabled: true, turnstileEnabled: false }}>
+          <mod.Hero
+            nodes={nodes}
+            scope={nodes}
+            region={null}
+            onRegion={() => {}}
+            summary
+            globe={false}
+            cost
+            rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
+            primary="CNY"
+          />
+        </todayTraffic.DailyTrafficConfig>,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(fetchServerHistoryMock).toHaveBeenCalledTimes(1)
+    expect(fetchServerHistoryMock.mock.calls[0]?.[0]).toBe("a")
+
+    const dls = [...host.querySelectorAll("dl")]
+    expect(dls.length).toBe(2)
+
+    const row1Labels = [...dls[0].querySelectorAll("dt")].map((dt) => dt.textContent)
+    expect(row1Labels).toEqual(["当日流量", "本月流量"])
+
+    const row2Labels = [...dls[1].querySelectorAll("dt")].map((dt) => dt.textContent)
+    expect(row2Labels).toEqual(["月均支出", "剩余价值", "最近到期"])
+
+    const dailyStat = dls[0].querySelectorAll("dt")[0]?.parentElement
+    const dailyDt = dailyStat?.querySelector("dt")
+    const dailyDds = [...(dailyStat?.querySelectorAll("dd") ?? [])]
+    expect(dailyDt?.className).toContain("text-speed-max")
+    expect(dailyDds[0]?.className).toContain("text-speed-max")
+    expect(dailyDds[0]?.textContent).toContain("↓ 2.00 GB")
+    expect(dailyDds[0]?.textContent).toContain("↑ 1.00 GB")
+    expect(dailyDds[0]?.innerHTML).toContain("text-speed-max/80")
+    expect(dailyDds[1]?.className).toContain("text-speed-max/80")
+    expect(dailyDds[1]?.textContent).toBe("合计 3.00 GB")
+
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it("hides 当日流量 when DailyTrafficConfig is disabled or when all nodes hide traffic", () => {
+    const host = document.createElement("div")
+    document.body.append(host)
+    const root = dom.createRoot(host)
+
+    const visibleNodes = [adapter.serverToNode(raw("a"))]
+    act(() => {
+      root.render(
+        <todayTraffic.DailyTrafficConfig value={{ enabled: false, turnstileEnabled: false }}>
+          <mod.Hero
+            nodes={visibleNodes}
+            scope={visibleNodes}
+            region={null}
+            onRegion={() => {}}
+            summary
+            globe={false}
+            cost={false}
+            rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
+            primary="CNY"
+          />
+        </todayTraffic.DailyTrafficConfig>,
+      )
+    })
+    expect([...host.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["本月流量", "最近到期"])
+    expect(fetchServerHistoryMock).not.toHaveBeenCalled()
+
+    const hiddenNodes = [adapter.serverToNode(raw("b", hidden))]
+    act(() => {
+      root.render(
+        <todayTraffic.DailyTrafficConfig value={{ enabled: true, turnstileEnabled: false }}>
+          <mod.Hero
+            nodes={hiddenNodes}
+            scope={hiddenNodes}
+            region={null}
+            onRegion={() => {}}
+            summary
+            globe={false}
+            cost
+            rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
+            primary="CNY"
+          />
+        </todayTraffic.DailyTrafficConfig>,
+      )
+    })
+    expect([...host.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["月均支出", "剩余价值", "最近到期"])
+    expect(fetchServerHistoryMock).not.toHaveBeenCalled()
 
     act(() => root.unmount())
     host.remove()

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useContext, useEffect, useRef, useState } from "react"
 import { InIcon, OutIcon } from "@/components/icons"
 
 import { daysLeft, deployed, showsTraffic } from "@/components/NodeCard"
@@ -7,6 +7,7 @@ import { evenGrain, SPEED_WINDOW, throughput, type Node } from "@/lib/api"
 import { monthly, remaining, sum, type Rates } from "@/lib/cost"
 import { bytes, money, pair, pct, percent, rate } from "@/lib/format"
 import { t, tk } from "@/lib/i18n"
+import { DailyTrafficConfig, useNodesTodayTraffic } from "@/lib/todayTraffic"
 import { cn } from "@/lib/utils"
 
 const STILL = matchMedia("(prefers-reduced-motion: reduce)")
@@ -132,12 +133,20 @@ function Wake({ ids }: { ids: string[] }) {
   )
 }
 
-function Stat({ label, children, foot, wide = false, row = false }: { label: string; children: React.ReactNode; foot?: React.ReactNode; wide?: boolean; row?: boolean }) {
+function Stat({ label, children, foot, tone, tip, className }: {
+  label: string
+  children: React.ReactNode
+  foot?: React.ReactNode
+  tone?: "highlight"
+  tip?: string
+  className?: string
+}) {
+  const hi = tone === "highlight"
   return (
-    <div className={cn("min-w-0 sm:min-w-[8.5rem] sm:border-l sm:pl-5 sm:first:border-l-0 sm:first:pl-0", wide ? "col-span-2 sm:flex-[1.5]" : row ? "col-span-2 sm:flex-1" : "sm:flex-1")}>
-      <dt className="text-xs font-bold text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-lg/tight font-bold sm:mt-1.5">{children}</dd>
-      {foot && <dd className="tnum mt-1 truncate text-xs font-bold text-muted-foreground">{foot}</dd>}
+    <div className={cn("min-w-0", className)} data-tip={tip}>
+      <dt className={cn("text-xs font-bold", hi ? "text-speed-max" : "text-muted-foreground")}>{label}</dt>
+      <dd className={cn("mt-1 text-lg/tight font-bold sm:mt-1.5", hi && "text-speed-max")}>{children}</dd>
+      {foot && <dd className={cn("tnum mt-1 truncate text-xs font-bold", hi ? "text-speed-max/80" : "text-muted-foreground")}>{foot}</dd>}
     </div>
   )
 }
@@ -221,6 +230,18 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
   const add = (pick: (n: Node) => number) => metered.reduce((total, n) => total + pick(n), 0)
   // Hidden only when every node's site hides it, so it does not blink out while nodes load.
   const showTraffic = nodes.length === 0 || metered.length > 0
+  const dailyCfg = useContext(DailyTrafficConfig)
+  const showDaily = showTraffic && dailyCfg.enabled
+  const meteredDeployed = metered.filter(deployed)
+  const daily = useNodesTodayTraffic({
+    nodes: meteredDeployed,
+    enabled: showDaily,
+    turnstileEnabled: dailyCfg.turnstileEnabled,
+  })
+  const dailyTip =
+    daily.hasAny && daily.exactCount === daily.readyCount
+      ? t("按北京时间 0 点起累计流量差值计算")
+      : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
   const history = throughput(nodes.map((n) => n.id))
   const now = history.at(-1) ?? { rx: 0, tx: 0 }
   const busiest = pickHeroPeak(online, peak)
@@ -314,48 +335,72 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
       </div>
       <Wake ids={nodes.map((n) => n.id)} />
 
-      <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-4 border-t pt-5 sm:mt-6 sm:flex sm:flex-wrap sm:gap-y-6 sm:pt-6 lg:max-xl:grid lg:max-xl:grid-cols-2 lg:max-xl:gap-x-8 [&>*]:lg:max-xl:col-span-1 [&>*]:lg:max-xl:border-l-0 [&>*]:lg:max-xl:pl-0">
+      <div className="mt-5 space-y-4 border-t pt-5 sm:mt-6 sm:space-y-5 sm:pt-6">
         {showTraffic && (
-          <Stat wide label={t("本月流量")} foot={`${t("累计")} ↓${bytes(add((n) => n.total_rx))} ↑${bytes(add((n) => n.total_tx))}`}>
-            <span className="tnum whitespace-nowrap">↓ {bytes(add((n) => n.month_rx))}</span>
-            <span className="tnum ml-3 whitespace-nowrap text-muted-foreground">↑ {bytes(add((n) => n.month_tx))}</span>
-          </Stat>
-        )}
-        {cost && (
-          <Stat label={t("月均支出")} foot={spend.count ? spent.second : t("还没有填写价格")}>
-            <span className="tnum">{spend.count ? spent.first : "—"}</span>
-          </Stat>
-        )}
-        {cost && (
-          <Stat label={t("剩余价值")} foot={left.count ? kept.second : t("没有可折算的")}>
-            <span className="tnum">{left.count ? kept.first : "—"}</span>
-          </Stat>
-        )}
-        <Stat
-          row
-          label={t("最近到期")}
-          foot={
-            next ? (
-              <span className={next.days < 0 ? "text-hot" : next.days <= 7 ? "text-warn" : undefined}>
-                {next.days < 0 ? t("已过期 {n} 天", { n: -next.days }) : next.days === 0 ? t("今天到期") : t("{n} 天后", { n: next.days })}
-              </span>
-            ) : t("都没有到期日")
-          }
-        >
-          {next && onOpen ? (
-            <button
-              type="button"
-              onClick={() => onOpen(next.node.id)}
-              className="block max-w-full cursor-pointer truncate text-left underline-offset-4 hover:underline"
-              data-tip={t("查看 {name} 详情", { name: next.node.name })}
+          <dl className={cn("grid gap-y-4", showDaily ? "grid-cols-1 sm:grid-cols-2 sm:gap-x-6" : "grid-cols-1")}>
+            {showDaily && (
+              <Stat
+                tone="highlight"
+                label={t("当日流量")}
+                tip={dailyTip}
+                foot={daily.hasAny ? `${t("合计")} ${bytes(daily.down + daily.up)}` : t("北京时间 0 点起")}
+              >
+                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                  <span className="tnum whitespace-nowrap">↓ {daily.hasAny ? bytes(daily.down) : "—"}</span>
+                  <span className="tnum whitespace-nowrap text-speed-max/80">↑ {daily.hasAny ? bytes(daily.up) : "—"}</span>
+                </span>
+              </Stat>
+            )}
+            <Stat
+              label={t("本月流量")}
+              foot={`${t("累计")} ↓${bytes(add((n) => n.total_rx))} ↑${bytes(add((n) => n.total_tx))}`}
+              className={showDaily ? "border-t border-border/60 pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6" : undefined}
             >
-              {next.node.name}
-            </button>
-          ) : (
-            <span className="block truncate" data-tip={next?.node.name} data-tip-overflow="">{next ? next.node.name : "—"}</span>
+              <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                <span className="tnum whitespace-nowrap">↓ {bytes(add((n) => n.month_rx))}</span>
+                <span className="tnum whitespace-nowrap text-muted-foreground">↑ {bytes(add((n) => n.month_tx))}</span>
+              </span>
+            </Stat>
+          </dl>
+        )}
+
+        <dl className={cn("grid gap-x-4 gap-y-4", showTraffic && "border-t border-border/60 pt-4 sm:pt-5", cost ? "grid-cols-2 sm:grid-cols-3 sm:gap-x-5" : "grid-cols-1")}>
+          {cost && (
+            <Stat label={t("月均支出")} foot={spend.count ? spent.second : t("还没有填写价格")}>
+              <span className="tnum">{spend.count ? spent.first : "—"}</span>
+            </Stat>
           )}
-        </Stat>
-      </dl>
+          {cost && (
+            <Stat label={t("剩余价值")} foot={left.count ? kept.second : t("没有可折算的")} className="sm:border-l sm:pl-5">
+              <span className="tnum">{left.count ? kept.first : "—"}</span>
+            </Stat>
+          )}
+          <Stat
+            label={t("最近到期")}
+            className={cost ? "col-span-2 sm:col-span-1 sm:border-l sm:pl-5" : undefined}
+            foot={
+              next ? (
+                <span className={next.days < 0 ? "text-hot" : next.days <= 7 ? "text-warn" : undefined}>
+                  {next.days < 0 ? t("已过期 {n} 天", { n: -next.days }) : next.days === 0 ? t("今天到期") : t("{n} 天后", { n: next.days })}
+                </span>
+              ) : t("都没有到期日")
+            }
+          >
+            {next && onOpen ? (
+              <button
+                type="button"
+                onClick={() => onOpen(next.node.id)}
+                className="block max-w-full cursor-pointer truncate text-left underline-offset-4 hover:underline"
+                data-tip={t("查看 {name} 详情", { name: next.node.name })}
+              >
+                {next.node.name}
+              </button>
+            ) : (
+              <span className="block truncate" data-tip={next?.node.name} data-tip-overflow="">{next ? next.node.name : "—"}</span>
+            )}
+          </Stat>
+        </dl>
+      </div>
 
       {cost && (spend.count > 0 || left.count > 0) && (
         <p className="tnum mt-5 text-[11px] text-muted-foreground">

@@ -1,4 +1,4 @@
-import { createContext, useEffect, useState, type RefObject } from 'react'
+import { createContext, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { fetchServerHistory } from '@/lib/cfsmApi'
 import { beijingDayStartMs } from '@/lib/format'
@@ -516,4 +516,147 @@ export function useNodeTodayTraffic({
 
   if (!enabled) return null
   return getCachedTodayTraffic(rawId, apiBase)
+}
+
+export interface TodayTrafficNodeInput {
+  rawId: string
+  apiBase: string
+  month_tx: number
+  month_rx: number
+  total_tx: number
+  total_rx: number
+}
+
+export interface TodayTrafficAggregate {
+  up: number
+  down: number
+  readyCount: number
+  totalCount: number
+  exactCount: number
+  hasAny: boolean
+}
+
+const ZERO_AGGREGATE: TodayTrafficAggregate = {
+  up: 0,
+  down: 0,
+  readyCount: 0,
+  totalCount: 0,
+  exactCount: 0,
+  hasAny: false,
+}
+
+/**
+ * Aggregates today's traffic (Beijing Time 00:00 -> now) across multiple nodes,
+ * sharing the same module-level cache, listener registry, and fetch queue as
+ * `useNodeTodayTraffic` to avoid duplicate `/api/history/all` requests.
+ */
+export function useNodesTodayTraffic({
+  nodes,
+  enabled,
+  turnstileEnabled,
+}: {
+  nodes: readonly TodayTrafficNodeInput[]
+  enabled: boolean
+  turnstileEnabled: boolean
+}): TodayTrafficAggregate {
+  const [, setTick] = useState(0)
+  const targetsRef = useRef<QueueTarget[]>([])
+
+  let signature = ''
+  if (enabled && nodes.length > 0) {
+    const unique = new Map<string, QueueTarget>()
+    for (const node of nodes) {
+      const key = `${node.apiBase}::${node.rawId}`
+      if (!unique.has(key)) {
+        unique.set(key, { key, rawId: node.rawId, apiBase: node.apiBase, turnstileEnabled })
+      }
+    }
+    const entries = [...unique.values()]
+    targetsRef.current = entries
+    signature = entries
+      .map((t) => t.key)
+      .sort()
+      .join('\n')
+  } else {
+    targetsRef.current = []
+  }
+
+  useEffect(() => {
+    const targets = targetsRef.current
+    if (!enabled || targets.length === 0) return
+    ensureVisibilityListener()
+
+    const bump = () => setTick((n) => n + 1)
+    const now = Date.now()
+    const dayKey = beijingDayStartMs(now)
+
+    for (const target of targets) {
+      let set = listeners.get(target.key)
+      if (!set) listeners.set(target.key, (set = new Set()))
+      set.add(bump)
+
+      activeTargets.set(target.key, target)
+      const entry = cache.get(target.key)
+      const ttl = entry?.failed ? ERROR_RETRY_MS : REFRESH_TTL_MS
+      if (!entry || entry.dayKey !== dayKey || now - entry.fetchedAt >= ttl) {
+        if (!isHidden()) enqueue(target)
+      }
+    }
+    scheduleRefresh()
+
+    return () => {
+      for (const target of targets) {
+        const set = listeners.get(target.key)
+        set?.delete(bump)
+        if (set && set.size === 0) {
+          listeners.delete(target.key)
+          activeTargets.delete(target.key)
+        }
+      }
+      scheduleRefresh()
+    }
+  }, [enabled, turnstileEnabled, signature])
+
+  if (!enabled) return ZERO_AGGREGATE
+
+  let up = 0
+  let down = 0
+  let readyCount = 0
+  let exactCount = 0
+
+  for (const node of nodes) {
+    const stat = withLiveTodayTraffic(getCachedTodayTraffic(node.rawId, node.apiBase), {
+      monthTx: node.month_tx,
+      monthRx: node.month_rx,
+      totalTx: node.total_tx,
+      totalRx: node.total_rx,
+    })
+    if (stat?.hasSamples) {
+      up += stat.up
+      down += stat.down
+      readyCount += 1
+      if (stat.mode === 'exact') exactCount += 1
+    }
+  }
+
+  return {
+    up,
+    down,
+    readyCount,
+    totalCount: nodes.length,
+    exactCount,
+    hasAny: readyCount > 0,
+  }
+}
+
+/** Resets module-level daily traffic caches and timers (for isolated unit tests). */
+export function resetTodayTrafficStoreForTest() {
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  cache.clear()
+  listeners.clear()
+  activeTargets.clear()
+  queuedKeys.length = 0
+  inflightKeys.clear()
+  activeCount = 0
 }
