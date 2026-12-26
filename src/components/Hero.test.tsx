@@ -174,7 +174,7 @@ describe("Hero monthly traffic", () => {
     host.remove()
   })
 
-  it("renders red-highlighted 当日流量 to the left of 本月流量, aggregates metered nodes with live counters, and separates rows", async () => {
+  it("renders red-highlighted 当日流量 inline in the single overview row with matching total font", async () => {
     const GiB = 1024 ** 3
     const dayStart = format.beijingDayStartMs(Date.now())
     fetchServerHistoryMock.mockImplementation(async (id) => {
@@ -234,23 +234,26 @@ describe("Hero monthly traffic", () => {
     expect(fetchServerHistoryMock.mock.calls[0]?.[0]).toBe("a")
 
     const dls = [...host.querySelectorAll("dl")]
-    expect(dls.length).toBe(2)
+    expect(dls.length).toBe(1)
 
-    const row1Labels = [...dls[0].querySelectorAll("dt")].map((dt) => dt.textContent)
-    expect(row1Labels).toEqual(["当日流量", "本月流量"])
-
-    const row2Labels = [...dls[1].querySelectorAll("dt")].map((dt) => dt.textContent)
-    expect(row2Labels).toEqual(["月均支出", "剩余价值", "最近到期"])
+    const labels = [...dls[0].querySelectorAll("dt")].map((dt) => dt.textContent)
+    expect(labels).toEqual(["当日流量", "本月流量", "月均支出", "剩余价值", "最近到期"])
 
     const dailyStat = dls[0].querySelectorAll("dt")[0]?.parentElement
     const dailyDt = dailyStat?.querySelector("dt")
     const dailyDds = [...(dailyStat?.querySelectorAll("dd") ?? [])]
     expect(dailyDt?.className).toContain("text-speed-max")
     expect(dailyDds[0]?.className).toContain("text-speed-max")
+    expect(dailyDds[0]?.className).toContain("text-base/tight")
+    expect(dailyDds[0]?.className).toContain("font-bold")
     expect(dailyDds[0]?.textContent).toContain("↓ 2.00 GB")
     expect(dailyDds[0]?.textContent).toContain("↑ 1.00 GB")
-    expect(dailyDds[0]?.innerHTML).toContain("text-speed-max/80")
-    expect(dailyDds[1]?.className).toContain("text-speed-max/80")
+    expect(dailyDds[1]?.className).toContain("text-speed-max")
+    expect(dailyDds[1]?.className).toContain("text-base/tight")
+    expect(dailyDds[1]?.className).toContain("font-bold")
+    expect(dailyDds[1]?.className).toContain("tnum")
+    expect(dailyDds[1]?.className).not.toContain("text-xs")
+    expect(dailyDds[1]?.className).not.toContain("text-speed-max/80")
     expect(dailyDds[1]?.textContent).toBe("合计 3.00 GB")
 
     act(() => root.unmount())

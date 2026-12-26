@@ -133,20 +133,33 @@ function Wake({ ids }: { ids: string[] }) {
   )
 }
 
-function Stat({ label, children, foot, tone, tip, className }: {
+function Stat({ label, children, foot, tone, compact = false, prominentFoot = false, tip, className }: {
   label: string
   children: React.ReactNode
   foot?: React.ReactNode
   tone?: "highlight"
+  compact?: boolean
+  prominentFoot?: boolean
   tip?: string
   className?: string
 }) {
   const hi = tone === "highlight"
+  const valSize = compact ? "text-base/tight" : "text-lg/tight"
   return (
     <div className={cn("min-w-0", className)} data-tip={tip}>
       <dt className={cn("text-xs font-bold", hi ? "text-speed-max" : "text-muted-foreground")}>{label}</dt>
-      <dd className={cn("mt-1 text-lg/tight font-bold sm:mt-1.5", hi && "text-speed-max")}>{children}</dd>
-      {foot && <dd className={cn("tnum mt-1 truncate text-xs font-bold", hi ? "text-speed-max/80" : "text-muted-foreground")}>{foot}</dd>}
+      <dd className={cn("mt-1 font-bold sm:mt-1.5", valSize, hi && "text-speed-max")}>{children}</dd>
+      {foot && (
+        <dd
+          className={cn(
+            "tnum mt-1 truncate font-bold",
+            prominentFoot ? valSize : "text-xs",
+            hi ? (prominentFoot ? "text-speed-max" : "text-speed-max/80") : "text-muted-foreground",
+          )}
+        >
+          {foot}
+        </dd>
+      )}
     </div>
   )
 }
@@ -264,6 +277,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
   const spent = inOrder({ cny: spend.cny, usd: spend.usd, primary })
   const kept = inOrder({ cny: left.cny, usd: left.usd, primary })
   const usd = rates.cny.USD
+  const fiveCols = showDaily && cost
 
   return (
     <div data-pond-avoid="" data-pond-dim="box" data-sky-dim="" className="min-w-0">
@@ -335,72 +349,109 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
       </div>
       <Wake ids={nodes.map((n) => n.id)} />
 
-      <div className="mt-5 space-y-4 border-t pt-5 sm:mt-6 sm:space-y-5 sm:pt-6">
-        {showTraffic && (
-          <dl className={cn("grid gap-y-4", showDaily ? "grid-cols-1 sm:grid-cols-2 sm:gap-x-6" : "grid-cols-1")}>
-            {showDaily && (
-              <Stat
-                tone="highlight"
-                label={t("当日流量")}
-                tip={dailyTip}
-                foot={daily.hasAny ? `${t("合计")} ${bytes(daily.down + daily.up)}` : t("北京时间 0 点起")}
-              >
-                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                  <span className="tnum whitespace-nowrap">↓ {daily.hasAny ? bytes(daily.down) : "—"}</span>
-                  <span className="tnum whitespace-nowrap text-speed-max/80">↑ {daily.hasAny ? bytes(daily.up) : "—"}</span>
-                </span>
-              </Stat>
-            )}
-            <Stat
-              label={t("本月流量")}
-              foot={`${t("累计")} ↓${bytes(add((n) => n.total_rx))} ↑${bytes(add((n) => n.total_tx))}`}
-              className={showDaily ? "border-t border-border/60 pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-6" : undefined}
-            >
-              <span className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-                <span className="tnum whitespace-nowrap">↓ {bytes(add((n) => n.month_rx))}</span>
-                <span className="tnum whitespace-nowrap text-muted-foreground">↑ {bytes(add((n) => n.month_tx))}</span>
-              </span>
-            </Stat>
-          </dl>
+      <dl
+        className={cn(
+          "mt-5 grid grid-cols-2 gap-x-4 gap-y-4 border-t pt-5 sm:mt-6 sm:pt-6",
+          fiveCols
+            ? "sm:grid-cols-6 sm:gap-y-5 md:flex md:flex-nowrap md:gap-x-3.5 lg:grid lg:grid-cols-6 lg:gap-x-4 lg:gap-y-5 xl:flex xl:flex-nowrap xl:gap-x-3.5"
+            : "sm:flex sm:flex-wrap sm:gap-x-5 sm:gap-y-6 lg:max-xl:grid lg:max-xl:grid-cols-2 lg:max-xl:gap-x-8",
         )}
-
-        <dl className={cn("grid gap-x-4 gap-y-4", showTraffic && "border-t border-border/60 pt-4 sm:pt-5", cost ? "grid-cols-2 sm:grid-cols-3 sm:gap-x-5" : "grid-cols-1")}>
-          {cost && (
-            <Stat label={t("月均支出")} foot={spend.count ? spent.second : t("还没有填写价格")}>
-              <span className="tnum">{spend.count ? spent.first : "—"}</span>
-            </Stat>
-          )}
-          {cost && (
-            <Stat label={t("剩余价值")} foot={left.count ? kept.second : t("没有可折算的")} className="sm:border-l sm:pl-5">
-              <span className="tnum">{left.count ? kept.first : "—"}</span>
-            </Stat>
-          )}
+      >
+        {showDaily && (
           <Stat
-            label={t("最近到期")}
-            className={cost ? "col-span-2 sm:col-span-1 sm:border-l sm:pl-5" : undefined}
-            foot={
-              next ? (
-                <span className={next.days < 0 ? "text-hot" : next.days <= 7 ? "text-warn" : undefined}>
-                  {next.days < 0 ? t("已过期 {n} 天", { n: -next.days }) : next.days === 0 ? t("今天到期") : t("{n} 天后", { n: next.days })}
-                </span>
-              ) : t("都没有到期日")
+            tone="highlight"
+            compact={fiveCols}
+            prominentFoot={daily.hasAny}
+            label={t("当日流量")}
+            tip={dailyTip}
+            foot={daily.hasAny ? `${t("合计")} ${bytes(daily.down + daily.up)}` : t("北京时间 0 点起")}
+            className={
+              fiveCols
+                ? "col-span-2 sm:col-span-3 md:flex-[1.35] lg:col-span-3 xl:flex-[1.35]"
+                : "col-span-2 sm:min-w-[8.5rem] sm:flex-[1.5] lg:max-xl:col-span-1"
             }
           >
-            {next && onOpen ? (
-              <button
-                type="button"
-                onClick={() => onOpen(next.node.id)}
-                className="block max-w-full cursor-pointer truncate text-left underline-offset-4 hover:underline"
-                data-tip={t("查看 {name} 详情", { name: next.node.name })}
-              >
-                {next.node.name}
-              </button>
-            ) : (
-              <span className="block truncate" data-tip={next?.node.name} data-tip-overflow="">{next ? next.node.name : "—"}</span>
-            )}
+            <span className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="tnum whitespace-nowrap">↓ {daily.hasAny ? bytes(daily.down) : "—"}</span>
+              <span className="tnum whitespace-nowrap">↑ {daily.hasAny ? bytes(daily.up) : "—"}</span>
+            </span>
           </Stat>
-        </dl>
-      </div>
+        )}
+        {showTraffic && (
+          <Stat
+            compact={fiveCols}
+            label={t("本月流量")}
+            foot={`${t("累计")} ↓${bytes(add((n) => n.total_rx))} ↑${bytes(add((n) => n.total_tx))}`}
+            className={
+              fiveCols
+                ? "col-span-2 sm:col-span-3 sm:border-l sm:pl-4 md:flex-[1.45] md:pl-3.5 lg:col-span-3 lg:pl-4 xl:flex-[1.45] xl:pl-3.5"
+                : "col-span-2 sm:min-w-[8.5rem] sm:flex-[1.5] sm:border-l sm:pl-5 sm:first:border-l-0 sm:first:pl-0 lg:max-xl:col-span-1 lg:max-xl:border-l-0 lg:max-xl:pl-0"
+            }
+          >
+            <span className={cn("flex flex-wrap items-baseline gap-y-0.5", fiveCols ? "gap-x-2" : "gap-x-3")}>
+              <span className="tnum whitespace-nowrap">↓ {bytes(add((n) => n.month_rx))}</span>
+              <span className="tnum whitespace-nowrap text-muted-foreground">↑ {bytes(add((n) => n.month_tx))}</span>
+            </span>
+          </Stat>
+        )}
+        {cost && (
+          <Stat
+            compact={fiveCols}
+            label={t("月均支出")}
+            foot={spend.count ? spent.second : t("还没有填写价格")}
+            className={
+              fiveCols
+                ? "sm:col-span-2 md:flex-[0.9] md:border-l md:pl-3.5 lg:col-span-2 lg:border-l-0 lg:pl-0 xl:flex-[0.9] xl:border-l xl:pl-3.5"
+                : "sm:min-w-[8.5rem] sm:flex-1 sm:border-l sm:pl-5 sm:first:border-l-0 sm:first:pl-0 lg:max-xl:col-span-1 lg:max-xl:border-l-0 lg:max-xl:pl-0"
+            }
+          >
+            <span className="tnum">{spend.count ? spent.first : "—"}</span>
+          </Stat>
+        )}
+        {cost && (
+          <Stat
+            compact={fiveCols}
+            label={t("剩余价值")}
+            foot={left.count ? kept.second : t("没有可折算的")}
+            className={
+              fiveCols
+                ? "sm:col-span-2 sm:border-l sm:pl-4 md:flex-[0.9] md:pl-3.5 lg:col-span-2 lg:pl-4 xl:flex-[0.9] xl:pl-3.5"
+                : "sm:min-w-[8.5rem] sm:flex-1 sm:border-l sm:pl-5 sm:first:border-l-0 sm:first:pl-0 lg:max-xl:col-span-1 lg:max-xl:border-l-0 lg:max-xl:pl-0"
+            }
+          >
+            <span className="tnum">{left.count ? kept.first : "—"}</span>
+          </Stat>
+        )}
+        <Stat
+          compact={fiveCols}
+          label={t("最近到期")}
+          className={
+            fiveCols
+              ? "col-span-2 sm:col-span-2 sm:border-l sm:pl-4 md:flex-1 md:pl-3.5 lg:col-span-2 lg:pl-4 xl:flex-1 xl:pl-3.5"
+              : "col-span-2 sm:min-w-[8.5rem] sm:flex-1 sm:border-l sm:pl-5 sm:first:border-l-0 sm:first:pl-0 lg:max-xl:col-span-1 lg:max-xl:border-l-0 lg:max-xl:pl-0"
+          }
+          foot={
+            next ? (
+              <span className={next.days < 0 ? "text-hot" : next.days <= 7 ? "text-warn" : undefined}>
+                {next.days < 0 ? t("已过期 {n} 天", { n: -next.days }) : next.days === 0 ? t("今天到期") : t("{n} 天后", { n: next.days })}
+              </span>
+            ) : t("都没有到期日")
+          }
+        >
+          {next && onOpen ? (
+            <button
+              type="button"
+              onClick={() => onOpen(next.node.id)}
+              className="block max-w-full cursor-pointer truncate text-left underline-offset-4 hover:underline"
+              data-tip={t("查看 {name} 详情", { name: next.node.name })}
+            >
+              {next.node.name}
+            </button>
+          ) : (
+            <span className="block truncate" data-tip={next?.node.name} data-tip-overflow="">{next ? next.node.name : "—"}</span>
+          )}
+        </Stat>
+      </dl>
 
       {cost && (spend.count > 0 || left.count > 0) && (
         <p className="tnum mt-5 text-[11px] text-muted-foreground">
@@ -431,7 +482,7 @@ export function Hero({ nodes, scope, region, onRegion, onOpen, summary, globe, c
   return (
     <section
       className={cn(
-        "relative mx-auto grid w-full max-w-[1320px] items-center gap-x-10 gap-y-6 px-4 pt-4 pb-8 sm:gap-y-10 sm:px-6 sm:pb-12 lg:pt-6 lg:pb-14 xl:gap-x-16 [.tall-scene_&]:sm:pb-20 [.tall-scene_&]:lg:pb-36 [.tall-scene_&]:xl:pb-28",
+        "relative mx-auto grid w-full max-w-[1320px] items-center gap-x-10 gap-y-6 px-4 pt-4 pb-8 sm:gap-y-10 sm:px-6 sm:pb-12 lg:pt-6 lg:pb-14 xl:gap-x-10 [.tall-scene_&]:sm:pb-20 [.tall-scene_&]:lg:pb-36 [.tall-scene_&]:xl:pb-28",
         summary && showGlobe && "lg:grid-cols-[minmax(0,1fr)_auto]",
       )}
     >
