@@ -213,6 +213,9 @@ export function serverToNode(s: Server, siteConfig?: Partial<SiteConfig> | null,
   const totalTx = Math.max(0, Number(s.net_tx || 0))
   const monthRx = Math.max(0, Number(s.net_rx_monthly || 0))
   const monthTx = Math.max(0, Number(s.net_tx_monthly || 0))
+  const hasNativeDailyTraffic = typeof s.net_rx_daily === 'number' || typeof s.net_tx_daily === 'number'
+  const dayRx = hasNativeDailyTraffic ? Math.max(0, Number(s.net_rx_daily || 0)) : 0
+  const dayTx = hasNativeDailyTraffic ? Math.max(0, Number(s.net_tx_daily || 0)) : 0
   const expiresAt = normalizeExpireDate(s.expire_date)
   // The hub's `normalizePrice` / `isFreePrice`: `-1` and `0` are free, an empty
   // or other negative price is none, and none is shown.
@@ -282,8 +285,9 @@ export function serverToNode(s: Server, siteConfig?: Partial<SiteConfig> | null,
     month_tx: monthTx,
     month_used: getMonthlyTrafficUsed(s),
     month_start: '',
-    day_rx: 0,
-    day_tx: 0,
+    day_rx: dayRx,
+    day_tx: dayTx,
+    hasNativeDailyTraffic,
     ipv4Ok: s.ip_v4 === '1',
     ipv6Ok: s.ip_v6 === '1',
     diskIo: hasValidDiskIo(s.disk) ? s.disk : undefined,
@@ -316,6 +320,7 @@ export type MappedHistory = {
     ts: number
     latency: number | null
     loss?: number
+    lossInferred?: boolean
   }[]
   probes: Record<string, string>
   loss?: Record<string, number>
@@ -363,14 +368,19 @@ export function mapHistoryToGlyphscape(
       const lVal = r[c.lossField] as number | null | false | undefined
       if (isProbeHiddenValue(pVal)) continue
       const latency = pVal === null ? null : Math.max(0, Number(pVal))
-      const lossNum = typeof lVal === 'number' && Number.isFinite(lVal) ? Math.max(0, lVal) : latency === null ? 100 : 0
-      lossSum += lossNum
-      lossCount++
+      const hasNumericLoss = typeof lVal === 'number' && Number.isFinite(lVal)
+      const lossNum = hasNumericLoss ? Math.max(0, lVal) : latency === null ? 100 : undefined
+      const lossInferred = !hasNumericLoss && latency === null
+      if (lossNum !== undefined) {
+        lossSum += lossNum
+        lossCount++
+      }
       ping.push({
         task_id: c.id,
         ts,
         latency,
-        loss: lossNum > 0 ? lossNum : undefined
+        ...(lossNum !== undefined ? { loss: lossNum } : {}),
+        ...(lossInferred ? { lossInferred: true } : {}),
       })
     }
     if (lossCount > 0) {

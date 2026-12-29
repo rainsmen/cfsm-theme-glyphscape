@@ -5,10 +5,11 @@ import { daysLeft, monthUsage, showsTraffic } from "@/components/NodeCard"
 import { LatencyChart, type PingRow } from "@/components/detail/LatencyChart"
 import { ResourceCharts, ResourceSkeleton } from "@/components/detail/ResourceCharts"
 import {
-  CHART_MARGIN, isDense, PALETTE, pct, Placeholder, RING, Swatch, axisWidth, binaryAxis, useNarrow,
+  CHART_MARGIN, PALETTE, pct, Placeholder, RING, Swatch, axisWidth, binaryAxis, useNarrow,
 } from "@/components/detail/chart"
 import type { Node } from "@/lib/api"
 import { fetchServerHistory } from "@/lib/cfsmApi"
+import { normalizeTsMs } from "@/lib/cfsmWs"
 import { getLang, t, tk } from "@/lib/i18n"
 import { mapHistoryToGlyphscape, ONLINE_THRESHOLD_MS, type MappedHistory } from "@/lib/cfsmAdapter"
 import { addSample, isLiveRange, liveSample, withLive, type LiveHistory, type LiveSample } from "@/lib/liveHistory"
@@ -27,6 +28,8 @@ type TabKey = "resources" | "latency"
 type Loaded = { nodeId: string; hours: number; attempt: number; history: MappedHistory; failed: string; at: number }
 
 const EMPTY: MappedHistory = { metrics: [], ping: [], probes: {}, rows: [] }
+const LIVE_HISTORY_CACHE_TTL_MS = 60_000
+const LONG_HISTORY_CACHE_TTL_MS = 3 * 60_000
 
 const UPTIME_SLICES = 96
 const UPTIME_SLICES_NARROW = 48
@@ -122,7 +125,9 @@ export function NodeDetail({
   const [showLoss, setShowLoss] = useState(true)
   const [hiddenProbes, setHiddenProbes] = useState<number[]>([])
   const cache = useRef<Loaded | null>(null)
-  const requests = useRef(new Map<string, Promise<MappedHistory | string>>())
+  const historyCache = useRef(new Map<string, { history: MappedHistory; at: number }>())
+  const inflight = useRef(new Map<string, Promise<MappedHistory | string>>())
+  const scrolledLatencyForRef = useRef<string | null>(null)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [, startDrawing] = useTransition()
@@ -167,7 +172,7 @@ export function NodeDetail({
   const latencyRightWidth = showLoss ? (narrow ? 36 : 44) + 6 : CHART_MARGIN.right
   const latencyPlot = Math.max(120, width - axisWidth(narrow) - latencyRightWidth)
 
-  // Fetch /api/history/all only on open, range switch, or retry — never on a timer.
+  // Fetch /api/history/all on open, range switch (after TTL expiry), or retry — never on a timer.
   useEffect(() => {
     let active = true
     const cached = cache.current
@@ -182,8 +187,18 @@ export function NodeDetail({
       startDrawing(() => setLoaded(next))
     }
 
-    const key = `${node.id}\0${hours}\0${attempt}`
-    let request = requests.current.get(key)
+    const cacheKey = `${node.id}\0${hours}`
+    const ttl = isLiveRange(hours) ? LIVE_HISTORY_CACHE_TTL_MS : LONG_HISTORY_CACHE_TTL_MS
+    if (attempt === 0) {
+      const hit = historyCache.current.get(cacheKey)
+      if (hit && Date.now() - hit.at < ttl) {
+        settle(hit.history)
+        return
+      }
+    }
+
+    const inflightKey = `${cacheKey}\0${attempt}`
+    let request = inflight.current.get(inflightKey)
     if (!request) {
       request = fetchServerHistory(node.rawId, hours, node.apiBase, turnstileEnabled, {
         onUnauthorized,
@@ -195,9 +210,21 @@ export function NodeDetail({
             : mapHistoryToGlyphscape(res.data, node, node.siteConfig),
         )
         .catch((e: Error) => e.message || tk("网络异常"))
-      requests.current.set(key, request)
+        .finally(() => {
+          if (inflight.current.get(inflightKey) === request) {
+            inflight.current.delete(inflightKey)
+          }
+        })
+      inflight.current.set(inflightKey, request)
     }
-    void request.then((result) => (typeof result === "string" ? settle(EMPTY, result) : settle(result)))
+    void request.then((result) => {
+      if (typeof result === "string") {
+        settle(EMPTY, result)
+      } else {
+        historyCache.current.set(cacheKey, { history: result, at: Date.now() })
+        settle(result)
+      }
+    })
 
     return () => {
       active = false
@@ -274,7 +301,7 @@ export function NodeDetail({
       [...new Set((data?.ping ?? []).map((p) => p.task_id))]
         .map((id) => {
           const points = (data?.ping ?? []).filter((p) => p.task_id === id)
-          const loss = data?.loss?.[id] ?? 0
+          const loss = data?.loss?.[id]
           return { id, name: data?.probes?.[id] ?? t("探测 {n}", { n: id }), points, loss }
         })
         .filter((s) => s.points.length > 0),
@@ -392,7 +419,8 @@ export function NodeDetail({
         row[`t${s.id}`] = p.latency
         row[`s${s.id}`] = smoothed[i]
         row[`m${s.id}`] = trend[i]
-        row[`l${s.id}`] = p.loss ?? 0
+        row[`l${s.id}`] = p.loss ?? null
+        if (p.lossInferred) row[`li${s.id}`] = 1
         row[`b${s.id}`] = p.latency === null ? null : [p.latency, p.latency]
         row[`c${s.id}`] = smoothed[i] === null ? null : [smoothed[i]!, smoothed[i]!]
         rows.set(p.ts, row)
@@ -406,7 +434,6 @@ export function NodeDetail({
     () => windowOf(lastPing, shownHours, step, gone),
     [lastPing, shownHours, step, gone],
   )
-  const denseProbes = useMemo(() => isDense(pingRows, latencyWindow, latencyPlot), [pingRows, latencyWindow, latencyPlot])
 
   const staging = !failed && !!data && data.metrics.length > 0 && drawnStage !== shownKey
   const dim = !!data && (stale || painted !== shownKey || staging)
@@ -417,21 +444,37 @@ export function NodeDetail({
   const showTf = showsTraffic(node)
   const dailyCfg = useContext(DailyTrafficConfig)
   const canReuseHistoryForDaily = Boolean(
-    data && !failed && data.rows.length > 0 && shownHours >= getTodayTrafficHours(beijingDayStartMs(), Date.now()),
+    !node.hasNativeDailyTraffic &&
+      data &&
+      !failed &&
+      data.rows.length > 0 &&
+      shownHours >= getTodayTrafficHours(beijingDayStartMs(), Date.now()),
   )
   const fetchedDaily = useNodeTodayTraffic({
     rawId: node.rawId,
     apiBase: node.apiBase,
-    enabled: showTf && dailyCfg.enabled && !canReuseHistoryForDaily,
+    enabled: showTf && dailyCfg.enabled && !node.hasNativeDailyTraffic && !canReuseHistoryForDaily,
     turnstileEnabled,
   })
   const dailyTraffic = useMemo(() => {
     if (!showTf || !dailyCfg.enabled) return null
+    if (node.hasNativeDailyTraffic) {
+      return {
+        up: node.day_tx,
+        down: node.day_rx,
+        sampleCount: 1,
+        hasSamples: true,
+        mode: "exact" as const,
+        hasUp: true,
+        hasDown: true,
+      }
+    }
     const counters = {
       monthTx: node.month_tx,
       monthRx: node.month_rx,
       totalTx: node.total_tx,
       totalRx: node.total_rx,
+      timestampMs: normalizeTsMs(node.cfsmServer.timestamp || node.cfsmServer.last_updated) || undefined,
     }
     const base =
       canReuseHistoryForDaily && data
@@ -441,7 +484,29 @@ export function NodeDetail({
           })()
         : fetchedDaily
     return withLiveTodayTraffic(base, counters)
-  }, [showTf, dailyCfg.enabled, canReuseHistoryForDaily, data, fetchedDaily, node.month_tx, node.month_rx, node.total_tx, node.total_rx])
+  }, [
+    showTf,
+    dailyCfg.enabled,
+    node.hasNativeDailyTraffic,
+    node.day_tx,
+    node.day_rx,
+    canReuseHistoryForDaily,
+    data,
+    fetchedDaily,
+    node.month_tx,
+    node.month_rx,
+    node.total_tx,
+    node.total_rx,
+    node.cfsmServer.timestamp,
+    node.cfsmServer.last_updated,
+  ])
+  const dailyBaseTip =
+    dailyTraffic?.mode === "exact"
+      ? t("按北京时间 0 点起累计流量差值计算")
+      : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
+  const dailyTip = dailyTraffic?.stale
+    ? `${dailyBaseTip} · ${t("最新刷新失败，当前显示上次成功数据")}`
+    : dailyBaseTip
   const reset = nextTrafficReset(node.traffic_reset_day)
   const resetLabel = trafficResetLabel(node.traffic_reset_day)
   const worth = showPrice ? remaining(node, days) : null
@@ -464,15 +529,22 @@ export function NodeDetail({
   )
   const openLatencyChart = useCallback(() => {
     onTab?.("latency")
+    scrolledLatencyForRef.current = node.id
     latencyArea.current?.scrollIntoView({ behavior: "smooth", block: "start" })
-  }, [onTab])
+  }, [onTab, node.id])
+  const hasData = Boolean(data)
   useEffect(() => {
-    if (tab !== "latency" || !chartsMounted || !data) return
+    if (tab !== "latency") {
+      scrolledLatencyForRef.current = null
+      return
+    }
+    if (!chartsMounted || !hasData || scrolledLatencyForRef.current === node.id) return
+    scrolledLatencyForRef.current = node.id
     const id = requestAnimationFrame(() => {
       latencyArea.current?.scrollIntoView({ behavior: "smooth", block: "start" })
     })
     return () => cancelAnimationFrame(id)
-  }, [tab, chartsMounted, data])
+  }, [tab, chartsMounted, hasData, node.id])
   const pingNow = pingLines.length ? <PingSummaryLines lines={pingLines} layout={pingSettings.layout} onClick={openLatencyChart} /> : null
   const expired = days !== null && days < 0
   // `aside` marks the bracketed conversion, which follows the price without a separator.
@@ -564,14 +636,10 @@ export function NodeDetail({
               <Fact
                 label={t("当日出入站")}
                 value={
-                  <span
-                    data-tip={
-                      dailyTraffic?.mode === "exact"
-                        ? t("按北京时间 0 点起累计流量差值计算")
-                        : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
-                    }
-                  >
-                    {dailyTraffic?.hasSamples ? `↑ ${bytes(dailyTraffic.up)} · ↓ ${bytes(dailyTraffic.down)}` : "—"}
+                  <span data-tip={dailyTip}>
+                    {dailyTraffic?.hasSamples
+                      ? `↑ ${dailyTraffic.hasUp !== false ? bytes(dailyTraffic.up) : "—"} · ↓ ${dailyTraffic.hasDown !== false ? bytes(dailyTraffic.down) : "—"}`
+                      : "—"}
                   </span>
                 }
               />
@@ -698,7 +766,24 @@ export function NodeDetail({
                     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
                       <h4 className="flex flex-wrap items-center gap-2 text-xs leading-5 font-medium text-muted-foreground">
                         <span>{t("延迟与丢包")}</span>
-                        <span className="font-normal opacity-75">· {t("实线延迟 · 虚线丢包")}</span>
+                        <span className="inline-flex items-center gap-1.5 font-normal opacity-80">
+                          <span aria-hidden>·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <svg width="12" height="10" viewBox="0 0 12 10" aria-hidden>
+                              <line x1="0" y1="5" x2="12" y2="5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                            </svg>
+                            {t("折线延迟")}
+                          </span>
+                          <span aria-hidden>·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <svg width="12" height="10" viewBox="0 0 12 10" aria-hidden>
+                              <rect x="0.5" y="5" width="2.8" height="4.5" rx="0.6" fill="currentColor" fillOpacity="0.5" />
+                              <rect x="4.6" y="2" width="2.8" height="7.5" rx="0.6" fill="currentColor" fillOpacity="0.7" />
+                              <rect x="8.7" y="4" width="2.8" height="5.5" rx="0.6" fill="currentColor" fillOpacity="0.5" />
+                            </svg>
+                            {t("柱状丢包")}
+                          </span>
+                        </span>
                       </h4>
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                         <button
@@ -706,7 +791,7 @@ export function NodeDetail({
                           role="switch"
                           aria-checked={showLoss}
                           onClick={() => setShowLoss((s) => !s)}
-                          data-tip={t("显示或隐藏右侧副坐标轴丢包率折线")}
+                          data-tip={t("显示或隐藏右侧副坐标轴丢包率柱状图")}
                           className={`inline-flex min-h-8 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground hover:text-foreground sm:min-h-6 ${RING}`}
                         >
                           <span
@@ -719,7 +804,7 @@ export function NodeDetail({
                               }`}
                             />
                           </span>
-                          {t("丢包曲线")}
+                          {t("丢包柱状")}
                         </button>
                         <button
                           type="button"
@@ -772,7 +857,7 @@ export function NodeDetail({
                         </div>
 
                         {(pingSeries.length > 1 ||
-                          pingSeries.some((s) => s.loss > 0) ||
+                          pingSeries.some((s) => s.loss !== undefined && s.loss > 0) ||
                           pingSeries.some((s) => routeByProbeId.has(s.id))) && (
                           <div className="flex flex-wrap items-center justify-center gap-1.5">
                             {pingSeries.map((s) => {
@@ -790,10 +875,10 @@ export function NodeDetail({
                                     shown ? "" : "opacity-40"
                                   }`}
                                 >
-                                  <Swatch color={style(s.id).stroke} dash={denseProbes ? undefined : style(s.id).dash} />
+                                  <Swatch color={style(s.id).stroke} />
                                   {s.name}
                                   {route && <RouteBadge route={route} compact />}
-                                  {s.loss > 0 && (
+                                  {s.loss !== undefined && s.loss > 0 && (
                                     <span className="tnum opacity-60">
                                       {t("丢")} {pct(s.loss < 1 ? "<1" : Math.round(s.loss))}
                                     </span>

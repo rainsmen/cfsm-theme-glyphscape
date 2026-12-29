@@ -45,8 +45,8 @@ describe('liveSample', () => {
     expect(s.cpu).toBe(12)
     expect(s.probes).toEqual([
       { id: 1, name: expect.any(String), latency: 35, loss: 2 },
-      { id: 2, name: expect.any(String), latency: null, loss: 100 },
-      { id: 4, name: 'BGP', latency: 0, loss: 0 },
+      { id: 2, name: expect.any(String), latency: null, loss: 100, lossInferred: true },
+      { id: 4, name: 'BGP', latency: 0, loss: undefined },
     ])
   })
 
@@ -119,8 +119,8 @@ describe('withLive', () => {
     // A bucket's probes are its last sample's: the first bucket's had none.
     expect(out.ping.slice(3)).toEqual([{ task_id: 1, ts: 131, latency: null, loss: 100 }])
     expect(h.metrics).toHaveLength(3)
-    // The loss moves on with the points: three read none, the timeout lost all.
-    expect(out.loss).toEqual({ 1: 25 })
+    // Only points with sampled loss count in the denominator; the timeout lost all.
+    expect(out.loss).toEqual({ 1: 100 })
   })
 
   it('reads the loss of a probe the history never had, and of the rows kept', () => {
@@ -159,7 +159,7 @@ describe('withLive', () => {
     expect(last).not.toHaveProperty('swap_used')
     expect(last).not.toHaveProperty('tcp')
     expect(out.probes).toEqual({ 3: 'CM' })
-    expect(out.ping).toEqual([{ task_id: 3, ts: 105, latency: 0, loss: undefined }])
+    expect(out.ping).toEqual([{ task_id: 3, ts: 105, latency: 0, loss: 0 }])
   })
 
   it('carries the hour range on and cuts it to the hour', () => {

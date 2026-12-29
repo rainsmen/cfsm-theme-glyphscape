@@ -322,6 +322,30 @@ describe('CF-Server-Monitor Glyphscape compliance', () => {
     )
     expect(mapped.metrics[0].mem_used).toBe(1000 * 1024 * 1024)
     expect(Object.values(mapped.probes)).toEqual(['电信', '联通', 'BGP'])
+
+    // Missing packet loss (false/undefined) must NOT be counted as 0% in average or chart points
+    const lossSampled = mapHistoryToGlyphscape(
+      [
+        { timestamp: 1700000000000, ping_ct: 20, loss_ct: 10 },
+        { timestamp: 1700000060000, ping_ct: 22, loss_ct: false }
+      ],
+      node,
+      { custom_ct_name: '电信' }
+    )
+    expect(lossSampled.loss?.[1]).toBe(10)
+    expect(lossSampled.ping.map((p) => p.loss)).toEqual([10, undefined])
+
+    // Explicit 0% loss IS preserved and counted in average
+    const lossWithZero = mapHistoryToGlyphscape(
+      [
+        { timestamp: 1700000000000, ping_ct: 20, loss_ct: 10 },
+        { timestamp: 1700000060000, ping_ct: 22, loss_ct: 0 }
+      ],
+      node,
+      { custom_ct_name: '电信' }
+    )
+    expect(lossWithZero.loss?.[1]).toBe(5)
+    expect(lossWithZero.ping.map((p) => p.loss)).toEqual([10, 0])
   })
 
   it('captures Worker-injected logo and resolves custom favicon with fallback', () => {

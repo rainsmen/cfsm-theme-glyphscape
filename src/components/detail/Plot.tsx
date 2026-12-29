@@ -22,6 +22,21 @@ export type Series =
   | { kind: "line"; key: string; stroke: string; dash?: string; width?: number; opacity?: number; connect?: boolean; solo?: boolean; active?: boolean; axis?: "left" | "right" }
   /** A line filled down to the axis floor. */
   | { kind: "area"; key: string; stroke: string; fillOpacity: number; width?: number; solo?: boolean; active?: boolean; axis?: "left" | "right" }
+  /** Vertical bars rising from the axis floor for positive values. Supports grouped side-by-side bars via `groupIndex`/`groupCount`. */
+  | {
+      kind: "bar"
+      key: string
+      fill: string
+      fillOpacity?: number
+      capOpacity?: number
+      capWidth?: number
+      minHeight?: number
+      radius?: number
+      groupIndex?: number
+      groupCount?: number
+      active?: boolean
+      axis?: "left" | "right"
+    }
   /** The range `key`'s `[low, high]` pairs span, filled, its upper edge drawn faintly. */
   | { kind: "band"; key: string; fill: string; fillOpacity: number; stroke?: string; strokeOpacity?: number; connect?: boolean }
 
@@ -108,7 +123,19 @@ type Geometry = {
   yRight?: (v: number) => number
 }
 
+function medianBucketPx(rows: Row[], g: Geometry): number {
+  const diffs: number[] = []
+  for (let i = 1; i < rows.length; i++) {
+    const dx = g.x(rows[i].ts) - g.x(rows[i - 1].ts)
+    if (dx > 0 && Number.isFinite(dx)) diffs.push(dx)
+  }
+  if (!diffs.length) return Math.min(24, (g.right - g.left) / 12)
+  diffs.sort((a, b) => a - b)
+  return diffs[(diffs.length - 1) >> 1]
+}
+
 function paths(rows: Row[], series: Series[], g: Geometry) {
+  const bucketPx = series.some((s) => s.kind === "bar") ? medianBucketPx(rows, g) : 0
   return series.map((s) => {
     const segs: string[] = []
     const lower: string[] = []
@@ -116,6 +143,48 @@ function paths(rows: Row[], series: Series[], g: Geometry) {
     let run: [number, number][] = []
     let runLow: [number, number][] = []
     const yAt = s.kind !== "band" && s.axis === "right" && g.yRight ? g.yRight : g.y
+    if (s.kind === "bar") {
+      const groupCount = Math.max(1, s.groupCount ?? 1)
+      const groupIndex = Math.max(0, Math.min(groupCount - 1, s.groupIndex ?? 0))
+      const clusterW = Math.min(24, Math.max(3, bucketPx * 0.8))
+      const barGap =
+        groupCount === 1 ? 0 : clusterW >= groupCount * 4 ? 1.2 : clusterW >= groupCount * 2.5 ? 0.6 : 0
+      const barW =
+        groupCount === 1
+          ? Math.max(2, Math.min(11, clusterW))
+          : Math.max(1.5, Math.min(10, (clusterW - barGap * (groupCount - 1)) / groupCount))
+      const totalGroupW = barW * groupCount + barGap * (groupCount - 1)
+      const minH = s.minHeight ?? 2.5
+      const capW = s.capWidth ?? 1.5
+      const capAlpha = s.capOpacity ?? 0.9
+      const radiusCfg = s.radius ?? 1.5
+
+      for (const r of rows) {
+        const v = r[s.key]
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) continue
+        const cx = g.x(r.ts)
+        const bx = cx - totalGroupW / 2 + groupIndex * (barW + barGap)
+        const rawY = Math.max(g.top, Math.min(g.bottom, yAt(v)))
+        const h = Math.min(g.bottom - g.top, Math.max(minH, g.bottom - rawY))
+        const y = g.bottom - h
+        const rad = barW >= 3 ? Math.min(radiusCfg, barW / 2, h / 2) : 0
+        if (rad > 0) {
+          lower.push(
+            `M${fmt(bx)},${fmt(g.bottom)}L${fmt(bx)},${fmt(y + rad)}Q${fmt(bx)},${fmt(y)} ${fmt(bx + rad)},${fmt(y)}L${fmt(bx + barW - rad)},${fmt(y)}Q${fmt(bx + barW)},${fmt(y)} ${fmt(bx + barW)},${fmt(y + rad)}L${fmt(bx + barW)},${fmt(g.bottom)}Z`,
+          )
+        } else {
+          lower.push(
+            `M${fmt(bx)},${fmt(g.bottom)}L${fmt(bx)},${fmt(y)}L${fmt(bx + barW)},${fmt(y)}L${fmt(bx + barW)},${fmt(g.bottom)}Z`,
+          )
+        }
+        if (capAlpha > 0) {
+          const capInset = Math.min(0.3, barW * 0.15)
+          const capY = Math.min(g.bottom - 0.5, y + capW / 2)
+          segs.push(`M${fmt(bx + capInset)},${fmt(capY)}L${fmt(bx + barW - capInset)},${fmt(capY)}`)
+        }
+      }
+      return { line: segs.join(""), fill: lower.join(""), dots }
+    }
     const flush = () => {
       if (run.length) {
         if (s.kind === "line") segs.push("M" + run.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join("L"))
@@ -340,6 +409,24 @@ export const Plot = memo(function Plot({ rows, time, value, rightAxis, series, s
                     {s.stroke && <path d={p.line} fill="none" stroke={s.stroke} strokeOpacity={s.strokeOpacity ?? 1} strokeWidth={1} />}
                   </g>
                 )
+              if (s.kind === "bar") {
+                if (!p.fill) return null
+                return (
+                  <g key={s.key} data-series-kind="bar" data-series-key={s.key}>
+                    <path d={p.fill} fill={s.fill} fillOpacity={s.fillOpacity ?? 0.42} stroke="none" />
+                    {p.line && (
+                      <path
+                        d={p.line}
+                        fill="none"
+                        stroke={s.fill}
+                        strokeOpacity={s.capOpacity ?? 0.9}
+                        strokeWidth={s.capWidth ?? 1.5}
+                        strokeLinecap="round"
+                      />
+                    )}
+                  </g>
+                )
+              }
               return (
                 <g key={s.key}>
                   {s.kind === "area" && <path d={p.fill} fill={s.stroke} fillOpacity={s.fillOpacity} stroke="none" />}
@@ -408,7 +495,7 @@ function Cursor({ g, row, series }: { g: Geometry; row: Row; series: Series[] })
     <g pointerEvents="none">
       <line x1={x} x2={x} y1={g.top} y2={g.bottom} stroke="var(--ring)" strokeDasharray="3 3" />
       {series.map((s) => {
-        if (s.kind === "band" || s.active === false) return null
+        if (s.kind === "band" || s.kind === "bar" || s.active === false) return null
         const v = row[s.key]
         if (typeof v !== "number") return null
         const yAt = s.axis === "right" && g.yRight ? g.yRight : g.y

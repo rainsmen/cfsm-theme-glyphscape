@@ -25,11 +25,23 @@ export type PingRow = { ts: number } & Record<string, number | [number, number] 
 function figure(row: Row, key: string, showLoss: boolean): string {
   const id = key.slice(1)
   const v = row[key]
-  if (typeof v !== "number") return row[`t${id}`] === null ? t("超时") : "—"
+  if (typeof v !== "number") {
+    if (row[`t${id}`] === null) {
+      if (showLoss && row[`li${id}`]) return `${t("超时")} · ${t("推断丢包 100%")}`
+      const rawLoss = row[`l${id}`]
+      if (showLoss && typeof rawLoss === "number" && Number.isFinite(rawLoss)) {
+        return `${t("超时")} · ${t("丢")} ${pct(rawLoss % 1 ? rawLoss.toFixed(1) : rawLoss)}`
+      }
+      return t("超时")
+    }
+    return "—"
+  }
   const rawLoss = row[`l${id}`]
-  const loss = typeof rawLoss === "number" ? rawLoss : 0
-  const showLossText = showLoss ? typeof rawLoss === "number" || loss > 0 : loss > 0
-  return `${v < 1 ? "<1" : Math.round(v)} ms${showLossText ? ` · ${t("丢")} ${pct(loss % 1 ? loss.toFixed(1) : loss)}` : ""}`
+  if (typeof rawLoss === "number" && Number.isFinite(rawLoss)) {
+    const showLossText = showLoss || rawLoss > 0
+    return `${v < 1 ? "<1" : Math.round(v)} ms${showLossText ? ` · ${t("丢")} ${pct(rawLoss % 1 ? rawLoss.toFixed(1) : rawLoss)}` : ""}`
+  }
+  return `${v < 1 ? "<1" : Math.round(v)} ms${showLoss ? ` · ${t("丢包")} ${t("无数据")}` : ""}`
 }
 
 // With a space, as every other figure on the page prints its unit.
@@ -205,29 +217,31 @@ export const LatencyChart = memo(function LatencyChart({
     ...(probes.length === 1
       ? [{ kind: "band", key: `${smooth ? "c" : "b"}${probes[0].id}`, fill: style(probes[0].id).stroke, fillOpacity: 0.16, connect: true } as Series]
       : []),
+    ...(showLoss
+      ? probes.map((p, idx): Series => ({
+          kind: "bar",
+          key: `l${p.id}`,
+          axis: "right",
+          fill: style(p.id).stroke,
+          fillOpacity: 0.42,
+          capOpacity: 0.9,
+          capWidth: 1.5,
+          minHeight: 2.5,
+          radius: 1.5,
+          groupIndex: idx,
+          groupCount: probes.length,
+          active: false,
+        }))
+      : []),
     ...probes.map((p): Series => ({
       kind: "line",
       key: `${smooth ? "s" : "t"}${p.id}`,
       stroke: style(p.id).stroke,
-      dash: dense ? undefined : style(p.id).dash,
       opacity: dense ? 0.3 : 1,
       width: dense ? 1 : 1.5,
       connect: true,
     })),
     ...(dense ? probes.map((p): Series => ({ kind: "line", key: `m${p.id}`, stroke: style(p.id).stroke, width: 2, connect: true, active: false })) : []),
-    ...(showLoss
-      ? probes.map((p): Series => ({
-          kind: "line",
-          key: `l${p.id}`,
-          axis: "right",
-          stroke: style(p.id).stroke,
-          dash: "3 3",
-          opacity: 0.55,
-          width: 1.25,
-          connect: true,
-          active: false,
-        }))
-      : []),
   ], [probes, smooth, dense, showLoss, style])
 
   // The hovered bucket: its time, then each probe in the order of the chips.

@@ -30,7 +30,7 @@ describe('summarizeTodayTraffic', () => {
     const rows = [
       // Pre-midnight anchor (100 MB/s must NOT bleed into today)
       { timestamp: start - 60_000, net_out_speed: 100_000_000, net_in_speed: 50_000_000 },
-      // At 00:01: 1 MB/s up, 2 MB/s down -> span 120s * current rate = 120 MB up, 240 MB down
+      // At 00:01: 1 MB/s up, 2 MB/s down -> span 60s (since 00:00) * current rate = 60 MB up, 120 MB down
       { timestamp: start + 60_000, net_out_speed: 1_000_000, net_in_speed: 2_000_000 },
       // At 00:02: 3 MB/s up, 4 MB/s down -> trapezoid avg (2 MB/s up, 3 MB/s down) * 60s = 120 MB up, 180 MB down
       { timestamp: start + 120_000, net_out_speed: 3_000_000, net_in_speed: 4_000_000 },
@@ -39,8 +39,8 @@ describe('summarizeTodayTraffic', () => {
     expect(stat.mode).toBe('estimated')
     expect(stat.hasSamples).toBe(true)
     expect(stat.sampleCount).toBe(2)
-    expect(stat.up).toBe(240_000_000)
-    expect(stat.down).toBe(420_000_000)
+    expect(stat.up).toBe(180_000_000)
+    expect(stat.down).toBe(300_000_000)
   })
 
   it('caps offline sample gaps at 10 minutes and handles second-precision timestamps', () => {
@@ -105,8 +105,14 @@ describe('summarizeTodayTraffic', () => {
       hasSamples: true,
       mode: 'exact',
       counterKind: 'monthly',
+      upCounterKind: 'monthly',
+      downCounterKind: 'monthly',
+      hasUp: true,
+      hasDown: true,
       lastCounterUp: 90_000,
       lastCounterDown: 80_000,
+      lastCounterUpTimeMs: start + 25 * 60_000,
+      lastCounterDownTimeMs: start + 25 * 60_000,
     })
     expect(sparse.mode).toBe('exact')
     expect(sparse.up).toBe(dense.up)
@@ -207,5 +213,124 @@ describe('withLiveTodayTraffic', () => {
     const capped = withLiveTodayTraffic(est, { monthTx: 12_000, monthRx: 15_000 })
     expect(capped?.up).toBe(12_000)
     expect(capped?.down).toBe(15_000)
+  })
+
+  it('keeps cycle high-water mark on small backward counter dips, rejects older snapshots by timestamp, and selects up/down counters independently', () => {
+    const start = Date.parse('2026-12-16T16:00:00Z')
+    // Case 1: small backward dip (1500 -> 1400 -> 1600) should yield net 600, not 700
+    const dipped = summarizeTodayTraffic(
+      [
+        { timestamp: start + 60_000, net_tx_monthly: 1_000, net_rx_monthly: 1_000 },
+        { timestamp: start + 120_000, net_tx_monthly: 1_500, net_rx_monthly: 1_500 },
+        { timestamp: start + 180_000, net_tx_monthly: 1_400, net_rx_monthly: 1_400 },
+        { timestamp: start + 240_000, net_tx_monthly: 1_600, net_rx_monthly: 1_600 },
+      ],
+      start,
+      start + 300_000,
+    )
+    expect(dipped.mode).toBe('exact')
+    expect(dipped.up).toBe(600)
+    expect(dipped.down).toBe(600)
+
+    // Case 2: older snapshot (t + 5m, val 1050) behind history last sample (t + 10m, val 1500) must not trigger reset
+    const base = summarizeTodayTraffic(
+      [
+        { timestamp: start, net_tx_monthly: 1_000, net_rx_monthly: 2_000 },
+        { timestamp: start + 10 * 60_000, net_tx_monthly: 1_500, net_rx_monthly: 3_000 },
+      ],
+      start,
+      start + 15 * 60_000,
+    )
+    const olderSnap = withLiveTodayTraffic(base, {
+      monthTx: 1_050,
+      monthRx: 2_100,
+      timestampMs: start + 5 * 60_000,
+    })
+    expect(olderSnap?.up).toBe(500)
+    expect(olderSnap?.down).toBe(1_000)
+
+    // Genuine reset with newer timestamp still counts post-reset traffic
+    const newerReset = withLiveTodayTraffic(base, {
+      monthTx: 250,
+      monthRx: 400,
+      timestampMs: start + 12 * 60_000,
+    })
+    expect(newerReset?.up).toBe(750)
+    expect(newerReset?.down).toBe(1_400)
+
+    // Case 3a: up uses monthly counter (1000->1200) while down uses total counter (3000->4500)
+    const mixed = summarizeTodayTraffic(
+      [
+        { timestamp: start, net_tx_monthly: 1_000, net_rx: 3_000 },
+        { timestamp: start + 5 * 60_000, net_tx_monthly: 1_200, net_rx: 4_500 },
+      ],
+      start,
+      start + 10 * 60_000,
+    )
+    expect(mixed.mode).toBe('exact')
+    expect(mixed.up).toBe(200)
+    expect(mixed.down).toBe(1_500)
+    expect(mixed.upCounterKind).toBe('monthly')
+    expect(mixed.downCounterKind).toBe('total')
+    const mixedLive = withLiveTodayTraffic(mixed, {
+      monthTx: 1_350,
+      totalRx: 4_900,
+      timestampMs: start + 6 * 60_000,
+    })
+    expect(mixedLive?.up).toBe(350)
+    expect(mixedLive?.down).toBe(1_900)
+
+    // Case 3b: only one direction has counter data -> missing direction stays marked unavailable, not exact
+    const oneSided = summarizeTodayTraffic(
+      [
+        { timestamp: start, net_tx_monthly: 1_000 },
+        { timestamp: start + 5 * 60_000, net_tx_monthly: 1_200 },
+      ],
+      start,
+      start + 10 * 60_000,
+    )
+    expect(oneSided.up).toBe(200)
+    expect(oneSided.hasUp).toBe(true)
+    expect(oneSided.hasDown).toBe(false)
+    expect(oneSided.mode).toBe('estimated')
+
+    // Valid zero counters still report exact 0
+    const zeroStat = summarizeTodayTraffic(
+      [
+        { timestamp: start, net_tx_monthly: 0, net_rx_monthly: 0 },
+        { timestamp: start + 5 * 60_000, net_tx_monthly: 0, net_rx_monthly: 0 },
+      ],
+      start,
+      start + 10 * 60_000,
+    )
+    expect(zeroStat.mode).toBe('exact')
+    expect(zeroStat.up).toBe(0)
+    expect(zeroStat.down).toBe(0)
+    expect(zeroStat.hasSamples).toBe(true)
+  })
+
+  it('handles exact-midnight, near-midnight, and no-anchor estimated samples cleanly', () => {
+    const start = Date.parse('2026-12-16T16:00:00Z')
+    // Sample exactly at midnight + 1 minute later
+    const atMidnight = summarizeTodayTraffic(
+      [
+        { timestamp: start, net_out_speed: 2_000, net_in_speed: 4_000 },
+        { timestamp: start + 60_000, net_out_speed: 4_000, net_in_speed: 6_000 },
+      ],
+      start,
+      start + 120_000,
+    )
+    expect(atMidnight.up).toBe(180_000)
+    expect(atMidnight.down).toBe(300_000)
+
+    // No pre-midnight anchor and only 1 sample at 00:01 -> 0 until a second sample forms an interval
+    const single = summarizeTodayTraffic(
+      [{ timestamp: start + 60_000, net_out_speed: 2_000, net_in_speed: 4_000 }],
+      start,
+      start + 120_000,
+    )
+    expect(single.hasSamples).toBe(true)
+    expect(single.up).toBe(0)
+    expect(single.down).toBe(0)
   })
 })

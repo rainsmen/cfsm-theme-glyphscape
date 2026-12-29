@@ -4,8 +4,9 @@ import { InIcon, OutIcon } from "@/components/icons"
 import { daysLeft, deployed, showsTraffic } from "@/components/NodeCard"
 import { Regions } from "@/components/Regions"
 import { evenGrain, SPEED_WINDOW, throughput, type Node } from "@/lib/api"
+import { normalizeTsMs } from "@/lib/cfsmWs"
 import { monthly, remaining, sum, type Rates } from "@/lib/cost"
-import { bytes, money, pair, pct, percent, rate } from "@/lib/format"
+import { bytes, money, pair, pct, percent, rate, seenAt } from "@/lib/format"
 import { t, tk } from "@/lib/i18n"
 import { DailyTrafficConfig, useNodesTodayTraffic } from "@/lib/todayTraffic"
 import { cn } from "@/lib/utils"
@@ -236,38 +237,76 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
   peak: HeroPeak
   onOpen?: (id: string) => void
 }) {
-  const online = nodes.filter((n) => n.online)
-  const offline = nodes.filter((n) => !n.online && deployed(n))
+  const liveNodes = nodes.filter((n) => !n.stale)
+  const online = liveNodes.filter((n) => n.online)
+  const offline = liveNodes.filter((n) => !n.online && deployed(n))
   // Traffic adds up only the sites that show it, as their cards do.
-  const metered = nodes.filter(showsTraffic)
+  const metered = liveNodes.filter(showsTraffic)
   const add = (pick: (n: Node) => number) => metered.reduce((total, n) => total + pick(n), 0)
   // Hidden only when every node's site hides it, so it does not blink out while nodes load.
-  const showTraffic = nodes.length === 0 || metered.length > 0
+  const showTraffic = liveNodes.length === 0 || metered.length > 0
   const dailyCfg = useContext(DailyTrafficConfig)
   const showDaily = showTraffic && dailyCfg.enabled
-  const meteredDeployed = metered.filter(deployed)
+  const meteredDeployed = metered.filter(deployed).map((n) => ({
+    rawId: n.rawId,
+    apiBase: n.apiBase,
+    month_tx: n.month_tx,
+    month_rx: n.month_rx,
+    total_tx: n.total_tx,
+    total_rx: n.total_rx,
+    day_tx: n.day_tx,
+    day_rx: n.day_rx,
+    hasNativeDailyTraffic: n.hasNativeDailyTraffic,
+    counterTimeMs: normalizeTsMs(n.cfsmServer.timestamp || n.cfsmServer.last_updated) || undefined,
+  }))
   const daily = useNodesTodayTraffic({
     nodes: meteredDeployed,
     enabled: showDaily,
     turnstileEnabled: dailyCfg.turnstileEnabled,
   })
-  const dailyTip =
-    daily.hasAny && daily.exactCount === daily.readyCount
+  const dailyComplete = daily.hasAny && daily.complete
+  const dailyFoot = dailyComplete
+    ? `${t("合计")} ${bytes(daily.down + daily.up)}`
+    : daily.failedCount > 0 && daily.hasAny
+      ? t("部分合计 {v} · {n} 台暂不可用", { v: bytes(daily.down + daily.up), n: daily.failedCount })
+      : daily.failedCount > 0
+        ? t("部分节点暂不可用（{n} 台）", { n: daily.failedCount })
+        : daily.pendingCount > 0 && daily.totalCount > 0
+          ? t("已汇总 {ready}/{total} 台", { ready: daily.readyCount, total: daily.totalCount })
+          : t("北京时间 0 点起")
+  const dailyModeTip =
+    daily.complete && daily.exactCount === daily.readyCount
       ? t("按北京时间 0 点起累计流量差值计算")
       : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
-  const history = throughput(nodes.map((n) => n.id))
+  const dailyTipParts = [dailyModeTip]
+  if (!daily.complete && daily.totalCount > 0) {
+    dailyTipParts.push(
+      t("已覆盖 {ready}/{total} 台", {
+        ready: daily.readyCount + daily.staleCount,
+        total: daily.totalCount,
+      }),
+    )
+    if (daily.failedCount > 0) {
+      dailyTipParts.push(t("{n} 台读取失败", { n: daily.failedCount }))
+    }
+    if (daily.lastSuccessAt) {
+      dailyTipParts.push(t("上次成功 {v}", { v: seenAt(daily.lastSuccessAt) }))
+    }
+  }
+  const dailyTip = dailyTipParts.join(" · ")
+  const history = throughput(liveNodes.map((n) => n.id))
   const now = history.at(-1) ?? { rx: 0, tx: 0 }
   const busiest = pickHeroPeak(online, peak)
 
-  const spend = sum(nodes.flatMap((n) => {
+  const spend = sum(liveNodes.flatMap((n) => {
     const amount = monthly(n)
     return amount === null ? [] : [{ amount, currency: n.currency }]
   }), rates)
-  const left = sum(nodes.flatMap((n) => {
+  const left = sum(liveNodes.flatMap((n) => {
     const amount = remaining(n, daysLeft(n))
     return amount === null ? [] : [{ amount, currency: n.currency }]
   }), rates)
-  const next = nodes
+  const next = liveNodes
     .flatMap((n) => {
       const days = daysLeft(n)
       return days === null ? [] : [{ node: n, days }]
@@ -286,7 +325,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
           <span className={cn("size-2 rounded-full", offline.length ? "bg-hot" : "bg-online")} />
           <span>
             <span className="tnum text-foreground">{online.length}</span>
-            <span className="tnum"> / {nodes.length}</span> {t("台在线")}
+            <span className="tnum"> / {liveNodes.length}</span> {t("台在线")}
             {offline.length > 0 && <span className="text-hot"> · {t("{n} 台离线", { n: offline.length })}</span>}
           </span>
         </span>
@@ -347,7 +386,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
           </div>
         ))}
       </div>
-      <Wake ids={nodes.map((n) => n.id)} />
+      <Wake ids={liveNodes.map((n) => n.id)} />
 
       <dl
         className={cn(
@@ -361,10 +400,10 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
           <Stat
             tone="highlight"
             compact={fiveCols}
-            prominentFoot={daily.hasAny}
+            prominentFoot={dailyComplete}
             label={t("当日流量")}
             tip={dailyTip}
-            foot={daily.hasAny ? `${t("合计")} ${bytes(daily.down + daily.up)}` : t("北京时间 0 点起")}
+            foot={dailyFoot}
             className={
               fiveCols
                 ? "col-span-2 sm:col-span-3 md:flex-[1.35] lg:col-span-3 xl:flex-[1.35]"
@@ -380,7 +419,7 @@ function Overview({ nodes, cost, rates, primary, peak, onOpen }: {
         {showTraffic && (
           <Stat
             compact={fiveCols}
-            label={t("本月流量")}
+            label={t("本周期流量")}
             foot={`${t("累计")} ↓${bytes(add((n) => n.total_rx))} ↑${bytes(add((n) => n.total_tx))}`}
             className={
               fiveCols

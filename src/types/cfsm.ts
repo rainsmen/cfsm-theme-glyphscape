@@ -64,6 +64,8 @@ export interface Server {
   net_tx: number
   net_rx_monthly: number
   net_tx_monthly: number
+  net_rx_daily?: number
+  net_tx_daily?: number
   processes: number
   tcp_conn: number
   udp_conn: number

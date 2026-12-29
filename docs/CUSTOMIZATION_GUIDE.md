@@ -37,7 +37,7 @@
   - `summarizeTodayTraffic` 与 `withLiveTodayTraffic`：
     - **精确累计差值模式（`mode: 'exact'`，配合 `rainsmen/CF-Server-Monitor` 后端 `src/utils/historyFields.js` 返回 `net_tx_monthly`、`net_rx_monthly`、`net_tx`、`net_rx`）**：优先使用周期累计计数器（全 0 或缺失时回退总累计计数器），跨 0 点支持 `<= 30` 分钟线性插值与重置归零识别，并与 WebSocket/快照实时计数器合并（保护 `/api/servers` 缓存滞后不误判重置）。
     - **速率积分兜底模式（`mode: 'estimated'`，未更新后端时自动降级）**：对 `net_out_speed` / `net_in_speed` 做梯形积分（跨日锚点不跨天计入、单段上限 `10` 分钟、`中位数 × 10` 离群钳制），且上限不超过当前本周期出站/入站。
-  - `DailyTrafficConfig` 与 `useNodeTodayTraffic`：基于 `IntersectionObserver` 视口懒加载、`MAX_CONCURRENCY = 4` 并发队列、`REFRESH_TTL_MS = 10` 分钟定时刷新（仅使用 `setTimeout`，禁止 `setInterval`）及 `visibilitychange` 后台暂停。
+  - `DailyTrafficConfig`、`useNodeTodayTraffic` 与 `useNodesTodayTraffic`：基于 `IntersectionObserver` 视口懒加载（卡片订阅）与总览聚合共享队列、`MAX_CONCURRENCY = 4` 并发上限、请求预算说明（开启 `show_daily_traffic` 且后端未直接提供 `net_rx_daily`/`net_tx_daily` 时，对 `N` 台节点：`exact` 模式每个北京时间自然日首轮请求 `N` 次并于次日 0 点刷新；旧后端 `estimated` 兜底模式下每 10 分钟前后台定时刷新，仅使用 `setTimeout`，禁止 `setInterval`）、失败指数退避（60 秒至 10 分钟）及 `visibilitychange` 后台暂停排空队列。
 - `src/components/NodeCard.tsx`：流量区域左列固定为上行/出站、右列固定为下行/入站，依次展示实时速率、`本周期出站`/`本周期入站`、`当日出站`/`当日入站`；通过 `withLiveTodayTraffic` 叠加实时累计流量增量（含 `/api/servers` 缓存滞后保护），并按 `exact`/`estimated` 模式动态切换悬停口径提示。
 - `src/components/NodeDetail.tsx`：信息栏同步展示 `本周期出入站` 与 `当日出入站`（详情页所选时间范围已覆盖当日小时数时直接复用已拉取的 `data.rows`，不重复请求），同样通过 `withLiveTodayTraffic` 叠加实时增量并动态切换口径提示。
 - `src/types/cfsm.ts`、`src/lib/config.ts`、`src/components/SettingsMenu.tsx`、`src/App.tsx`：新增 `show_daily_traffic` 开关（默认 `true`），并在 `App.tsx` 提供 `DailyTrafficConfig`。
@@ -49,10 +49,10 @@
   - `Series`（`line` / `area`）新增可选 `axis?: "left" | "right"`。
   - `PlotProps` 新增可选 `rightAxis?: ValueAxis`，支持右侧副坐标轴刻度渲染、路径映射与悬停圆点对齐。
 - `src/components/detail/ResourceCharts.tsx`：移除 `DiskPanel`，`useStages` 改为 4 阶段（`cpu`、`memory`、`network`、`counts`），布局为「CPU + 内存」一行、「网络 + 连接与进程」一行。
-- `src/components/detail/LatencyChart.tsx`：新增 `showLoss` 属性，左轴保留原延迟曲线（`ms`），右轴绘制同色细虚线丢包曲线（`%`，`<=10%` 缩放到 `0–10%`、`<=20%` 缩放到 `0–20%`，其余自适应至 `100%`）；悬停提示同时显示延迟与丢包率。
+- `src/components/detail/LatencyChart.tsx`：新增 `showLoss` 属性，左轴保留原延迟曲线（`ms`），右轴绘制同色并排分组柱状图显示丢包率（`%`，置于折线底层且 `0%` 静默不画柱；`<=10%` 缩放到 `0–10%`、`<=20%` 缩放到 `0–20%`，其余自适应至 `100%`）；悬停提示同时显示延迟与丢包率。
 - `src/components/NodeDetail.tsx` & `src/App.tsx`：
   - 合并原「资源」「网络延迟」双标签为单一「详情」视图，共用顶部一套时间范围按钮与一次 `/api/history/all` 请求。
-  - 最底部全宽渲染 `#node-latency-chart`（「延迟与丢包」双轴折线图），标题栏右侧集中放置「丢包曲线」「削峰」「重置缩放」；从卡片底部点击进入时自动平滑滚动到该图。
+  - 最底部全宽渲染 `#node-latency-chart`（「延迟与丢包」双轴混合图），标题栏右侧集中放置「丢包柱状」「削峰」「重置缩放」；从卡片底部点击进入时自动平滑滚动到该图。
 - 配套测试：`src/components/detail/Plot.test.tsx`。
 
 ### 1.5 修复 PC 端地球仪不转与场景过慢
@@ -69,7 +69,7 @@
 
 ### 2.1 改造原因与零额外 D1 开销说明
 - **原因**：原后端 `/api/history/all` 仅返回瞬时速率 `net_in_speed` / `net_out_speed`，而 `hours > 1`（如 `24h` 120 点）采用约 12 分钟间隔的稀疏采样。将单次突发速率乘以 10 分钟采样跨度会放大误差（甚至出现当日流量 > 本周期总流量、每次刷新波动 10–20 GB）。
-- **零额外开销方案**：CF-Server-Monitor 的 D1 `metrics_history` 与 `metrics_history_old` 表**本身每次写入就已持久化** `net_rx`、`net_tx`、`net_rx_monthly`、`net_tx_monthly`，只是查询列白名单未返回。将其加入返回列后，无需改动表结构，也**不增加任何 D1 行读取次数（Rows Read）**；无论稀疏采样如何变化，累计差值天然精确。
+- **零额外单次查询行读说明**：CF-Server-Monitor 的 D1 `metrics_history` 与 `metrics_history_old` 表**本身每次写入就已持久化** `net_rx`、`net_tx`、`net_rx_monthly`、`net_tx_monthly`，只是查询列白名单未返回。将其加入返回列后，无需改动表结构，也**不增加单次 `/api/history/all` 查询的 D1 行读取次数（Rows Read）**；无论稀疏采样如何变化，累计差值天然精确。首页开启当日流量时每个符合条件的节点仍会触发一次历史查询（`exact` 模式下每日一次，总成本与节点数 `N` 成正比，区别于单次查询列宽）。
 
 ### 2.2 后端修改文件清单（提交 `cd7bae30`）
 - `src/utils/historyFields.js`：在 `HISTORY_ALL_QUERY_COLUMNS` 的 `net_out_speed` 之后新增：
@@ -207,8 +207,8 @@ git push origin main
 - **是否显示硬盘图 / 调整资源面板顺序**：`src/components/detail/ResourceCharts.tsx`（`RESOURCE_GRID` 控制两列栅格，组件末尾 JSX 控制渲染顺序；若要恢复硬盘图，从 `git show 4fe5bface5:src/components/detail/ResourceCharts.tsx` 参考 `DiskPanel` 即可）。
 - **右侧丢包副坐标轴刻度与线型**：`src/components/detail/LatencyChart.tsx`
   - `rightAxis` 中的 `domainTop` 阶梯（当前 `<=10` 固定 `10%`、`<=20` 固定 `20%`、其余按 `axisTop` 到 `100%`）。
-  - `series` 中丢包曲线样式（当前 `dash: "3 3"`, `opacity: 0.55`, `width: 1.25`）。
-- **丢包曲线默认是否开启**：`src/components/NodeDetail.tsx` 中的 `const [showLoss, setShowLoss] = useState(true)`。
+  - `series` 中丢包柱状样式（当前 `kind: "bar"`, `fillOpacity: 0.42`, `capOpacity: 0.9`, `minHeight: 2.5`，并排分组 `groupIndex`/`groupCount`）。
+- **丢包柱状默认是否开启**：`src/components/NodeDetail.tsx` 中的 `const [showLoss, setShowLoss] = useState(true)`。
 
 ### 4.6 地球仪与背景动画速度
 - **地球仪巡航速度**：`src/components/Globe.tsx` 中的 `CRUISE_SPEED = 14`（度/秒）。

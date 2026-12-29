@@ -79,7 +79,7 @@ describe("Hero monthly traffic", () => {
         />,
       ),
     )
-    const stat = [...host.querySelectorAll("dt")].find((dt) => dt.textContent === "本月流量")?.parentElement
+    const stat = [...host.querySelectorAll("dt")].find((dt) => dt.textContent === "本周期流量")?.parentElement
     const text = stat?.textContent ?? null
     act(() => root.unmount())
     return text
@@ -155,7 +155,7 @@ describe("Hero monthly traffic", () => {
     expect(txFigure?.className).toContain("font-bold")
     expect(txFigure?.querySelector("span")?.textContent).toBe("KB/s")
 
-    for (const label of ["本月流量", "月均支出", "剩余价值", "最近到期"]) {
+    for (const label of ["本周期流量", "月均支出", "剩余价值", "最近到期"]) {
       const dt = [...host.querySelectorAll("dt")].find((el) => el.textContent === label)
       expect(dt, `missing dt for ${label}`).toBeTruthy()
       expect(dt?.className).toContain("font-bold")
@@ -164,7 +164,7 @@ describe("Hero monthly traffic", () => {
       for (const dd of dds) {
         expect(dd.className).toContain("font-bold")
       }
-      if (label === "本月流量") {
+      if (label === "本周期流量") {
         const foot = dds.find((dd) => dd.textContent?.includes("累计"))
         expect(foot?.className).toContain("font-bold")
       }
@@ -237,7 +237,7 @@ describe("Hero monthly traffic", () => {
     expect(dls.length).toBe(1)
 
     const labels = [...dls[0].querySelectorAll("dt")].map((dt) => dt.textContent)
-    expect(labels).toEqual(["当日流量", "本月流量", "月均支出", "剩余价值", "最近到期"])
+    expect(labels).toEqual(["当日流量", "本周期流量", "月均支出", "剩余价值", "最近到期"])
 
     const dailyStat = dls[0].querySelectorAll("dt")[0]?.parentElement
     const dailyDt = dailyStat?.querySelector("dt")
@@ -283,7 +283,7 @@ describe("Hero monthly traffic", () => {
         </todayTraffic.DailyTrafficConfig>,
       )
     })
-    expect([...host.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["本月流量", "最近到期"])
+    expect([...host.querySelectorAll("dt")].map((dt) => dt.textContent)).toEqual(["本周期流量", "最近到期"])
     expect(fetchServerHistoryMock).not.toHaveBeenCalled()
 
     const hiddenNodes = [adapter.serverToNode(raw("b", hidden))]
@@ -308,6 +308,121 @@ describe("Hero monthly traffic", () => {
     expect(fetchServerHistoryMock).not.toHaveBeenCalled()
 
     act(() => root.unmount())
+    host.remove()
+  })
+
+  it("shows coverage while pending, marks partial failure, and shows full total only on recovery", async () => {
+    const MiB = 1024 ** 2
+    const dayStart = format.beijingDayStartMs(Date.now())
+    let resolveSecond: ((res: { status: number; data?: HistoryMetricRow[]; error?: string }) => void) | null = null
+    let failSecond = true
+
+    fetchServerHistoryMock.mockImplementation((id) => {
+      if (id === "a") {
+        return Promise.resolve({
+          status: 200,
+          data: [
+            { timestamp: dayStart, net_rx_monthly: 0, net_tx_monthly: 0 },
+            { timestamp: dayStart + 60_000, net_rx_monthly: 100 * MiB, net_tx_monthly: 14 * MiB },
+          ],
+        })
+      }
+      if (failSecond) {
+        return new Promise((resolve) => {
+          resolveSecond = resolve
+        })
+      }
+      return Promise.resolve({
+        status: 200,
+        data: [
+          { timestamp: dayStart, net_rx_monthly: 0, net_tx_monthly: 0 },
+          { timestamp: dayStart + 60_000, net_rx_monthly: 200 * MiB, net_tx_monthly: 36 * MiB },
+        ],
+      })
+    })
+
+    const servers = [
+      raw("a", { net_rx_monthly: 100 * MiB, net_tx_monthly: 14 * MiB }),
+      raw("b", { net_rx_monthly: 200 * MiB, net_tx_monthly: 36 * MiB }),
+    ]
+    const nodes = servers.map((s) => adapter.serverToNode(s))
+    const host = document.createElement("div")
+    document.body.append(host)
+    const root = dom.createRoot(host)
+
+    const renderHero = () =>
+      root.render(
+        <todayTraffic.DailyTrafficConfig value={{ enabled: true, turnstileEnabled: false }}>
+          <mod.Hero
+            nodes={nodes}
+            scope={nodes}
+            region={null}
+            onRegion={() => {}}
+            summary
+            globe={false}
+            cost={false}
+            rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
+            primary="CNY"
+          />
+        </todayTraffic.DailyTrafficConfig>,
+      )
+
+    await act(async () => {
+      renderHero()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    let dailyStat = [...host.querySelectorAll("dt")].find((dt) => dt.textContent === "当日流量")?.parentElement
+    let dds = [...(dailyStat?.querySelectorAll("dd") ?? [])]
+    expect(dds[1]?.textContent).toBe("已汇总 1/2 台")
+    expect(dds[1]?.className).toContain("text-xs")
+
+    // Second node fails (HTTP 503)
+    await act(async () => {
+      resolveSecond?.({ status: 503, error: "Service Unavailable" })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    dailyStat = [...host.querySelectorAll("dt")].find((dt) => dt.textContent === "当日流量")?.parentElement
+    dds = [...(dailyStat?.querySelectorAll("dd") ?? [])]
+    expect(dds[1]?.textContent).toBe("部分合计 114 MB · 1 台暂不可用")
+    expect(dds[1]?.className).toContain("text-xs")
+
+    // Full recovery
+    todayTraffic.resetTodayTrafficStoreForTest()
+    failSecond = false
+    await act(async () => {
+      root.unmount()
+    })
+    const root2 = dom.createRoot(host)
+    await act(async () => {
+      root2.render(
+        <todayTraffic.DailyTrafficConfig value={{ enabled: true, turnstileEnabled: false }}>
+          <mod.Hero
+            nodes={nodes}
+            scope={nodes}
+            region={null}
+            onRegion={() => {}}
+            summary
+            globe={false}
+            cost={false}
+            rates={{ cny: { CNY: 1, USD: 7 }, date: "", live: false }}
+            primary="CNY"
+          />
+        </todayTraffic.DailyTrafficConfig>,
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    dailyStat = [...host.querySelectorAll("dt")].find((dt) => dt.textContent === "当日流量")?.parentElement
+    dds = [...(dailyStat?.querySelectorAll("dd") ?? [])]
+    expect(dds[1]?.textContent).toBe("合计 350 MB")
+    expect(dds[1]?.className).toContain("text-lg/tight")
+    expect(dds[1]?.className).toContain("text-speed-max")
+    act(() => root2.unmount())
+
     host.remove()
   })
 })

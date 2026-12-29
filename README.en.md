@@ -34,9 +34,10 @@ A port of the Glyphscape status-page theme to **[CF-Server-Monitor](https://gith
 ## Features
 
 - **Two ASCII scenes and smooth theme switching**: koi pond (warm paper / warm ink), ghost realm (overcast / long night) or off. Admins can set the site-wide default scene from the settings menu. Switching scene or light/dark mode uses a View Transition fade and a ripple across the characters.
-- **Homepage latency in several styles, with no extra history polling**:
+- **Homepage latency in several styles, with no latency history polling**:
   - **Blocks** (a 20-slot latency bar), **Chart** (a mini SVG line per route) or **Values**, laid out in **1 col** or **2 col** (a 2×2 grid).
-  - With "Show Node Details on Home" on in the admin panel, the first paint shows the last 2 hours. With it off, the lines build up in memory from WebSocket `batchUpdate` pushes. The homepage never polls `/api/history/all`.
+  - With "Show Node Details on Home" on in the admin panel, the first paint shows the last 2 hours. With it off, the lines build up in memory from WebSocket `batchUpdate` pushes. Latency charts never poll `/api/history/all` from the homepage.
+  - The optional "Today's traffic" feature (`show_daily_traffic`, enabled by default) reads `/api/history/all` per eligible node unless the backend snapshot provides `net_rx_daily`/`net_tx_daily` directly (in exact counter mode, only once per Beijing calendar day plus live counter diffs; in legacy rate-estimation fallback mode, refreshed every 10 minutes while visible in the foreground; concurrency capped at 4, paused when hidden, and 0 requests when disabled).
 - **Three-network outbound and return route badges**:
   - Badges beside the latency rows show the China Telecom / Unicom / Mobile routes (CN2 GIA, 9929, CMIN2 and so on), coloured by class (premium / optimized / standard).
   - When the backend also reports outbound routes (China → node): an outbound that matches the return route shows once; one that differs splits the badge into "Out X | Ret Y", each half in its own route's colour, and hovering shows the city and ASN of the probe that found the outbound route. The node page lists them as separate "Outbound routes" and "Return routes" rows.

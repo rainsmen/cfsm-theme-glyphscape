@@ -8,6 +8,7 @@ import { CardPing, type OpenNode } from "@/components/CardPing"
 import { NodeLink } from "@/components/NodeLink"
 import { UnlockStrip } from "@/components/UnlockBadges"
 import type { Node } from "@/lib/api"
+import { normalizeTsMs } from "@/lib/cfsmWs"
 import { convert, remaining, type Rates } from "@/lib/cost"
 import { bytes, cycle, daysUntil, FOREVER, money, nextTrafficReset, osName, pair, pct as formatPct, percent, rate, seenAt, sinceSeen, uptime } from "@/lib/format"
 import { getPublicAssetUrl } from "@/lib/cfsmConfig"
@@ -242,13 +243,21 @@ const CardHead = memo(function CardHead({ node, name, os, virt, arch, days, show
         </p>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1">
-        <StatusBadge {...status} />
+        <div className="flex items-center gap-1">
+          {node.stale && (
+            <Badge className="shrink-0 border-warn/40 text-warn" data-tip={t("该站点最新刷新失败，当前显示上次缓存数据")}>
+              {t("已过期")}
+            </Badge>
+          )}
+          <StatusBadge {...status} />
+        </div>
         {showExpire && <Expiry days={days} />}
       </div>
     </div>
   )
 }, (a, b) =>
-  a.node.country === b.node.country && a.node.apiBase === b.node.apiBase && a.name === b.name && a.os === b.os &&
+  a.node.country === b.node.country && a.node.apiBase === b.node.apiBase && a.node.stale === b.node.stale &&
+  a.name === b.name && a.os === b.os &&
   a.virt === b.virt && a.arch === b.arch && a.days === b.days && a.showExpire === b.showExpire &&
   a.status.word === b.status.word && a.status.label === b.status.label && a.status.full === b.status.full && a.status.tone === b.status.tone)
 
@@ -304,24 +313,51 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
   const rawDailyTraffic = useNodeTodayTraffic({
     rawId: node.rawId,
     apiBase: node.apiBase,
-    enabled: showTf && dailyCfg.enabled && deployed(node),
+    enabled: showTf && dailyCfg.enabled && deployed(node) && !node.hasNativeDailyTraffic,
     turnstileEnabled: dailyCfg.turnstileEnabled,
     cardRef,
   })
-  const dailyTraffic = useMemo(
-    () =>
-      withLiveTodayTraffic(rawDailyTraffic, {
-        monthTx: node.month_tx,
-        monthRx: node.month_rx,
-        totalTx: node.total_tx,
-        totalRx: node.total_rx,
-      }),
-    [rawDailyTraffic, node.month_tx, node.month_rx, node.total_tx, node.total_rx],
-  )
-  const dailyTip =
+  const dailyTraffic = useMemo(() => {
+    if (!showTf || !dailyCfg.enabled) return null
+    if (node.hasNativeDailyTraffic) {
+      return {
+        up: node.day_tx,
+        down: node.day_rx,
+        sampleCount: 1,
+        hasSamples: true,
+        mode: "exact" as const,
+        hasUp: true,
+        hasDown: true,
+      }
+    }
+    return withLiveTodayTraffic(rawDailyTraffic, {
+      monthTx: node.month_tx,
+      monthRx: node.month_rx,
+      totalTx: node.total_tx,
+      totalRx: node.total_rx,
+      timestampMs: normalizeTsMs(node.cfsmServer.timestamp || node.cfsmServer.last_updated) || undefined,
+    })
+  }, [
+    showTf,
+    dailyCfg.enabled,
+    node.hasNativeDailyTraffic,
+    node.day_tx,
+    node.day_rx,
+    rawDailyTraffic,
+    node.month_tx,
+    node.month_rx,
+    node.total_tx,
+    node.total_rx,
+    node.cfsmServer.timestamp,
+    node.cfsmServer.last_updated,
+  ])
+  const dailyBaseTip =
     dailyTraffic?.mode === "exact"
       ? t("按北京时间 0 点起累计流量差值计算")
       : t("按北京时间 0 点起历史速率采样积分估算（每 10 分钟更新）")
+  const dailyTip = dailyTraffic?.stale
+    ? `${dailyBaseTip} · ${t("最新刷新失败，当前显示上次成功数据")}`
+    : dailyBaseTip
 
   return (
     <Card
@@ -492,7 +528,9 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
               {showTf && dailyCfg.enabled && (
                 <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-muted-foreground" data-tip={dailyTip}>
                   <span className="truncate">{t("当日出站")}</span>
-                  <strong className="tnum shrink-0 font-extrabold text-foreground">{dailyTraffic?.hasSamples ? bytes(dailyTraffic.up) : "—"}</strong>
+                  <strong className="tnum shrink-0 font-extrabold text-foreground">
+                    {dailyTraffic?.hasSamples && dailyTraffic.hasUp !== false ? bytes(dailyTraffic.up) : "—"}
+                  </strong>
                 </div>
               )}
             </div>
@@ -517,7 +555,9 @@ export const NodeCard = memo(function NodeCard({ node, price, remarks, rates, pr
               {showTf && dailyCfg.enabled && (
                 <div className="flex items-center justify-between gap-1 text-[11.5px] font-semibold text-muted-foreground" data-tip={dailyTip}>
                   <span className="truncate">{t("当日入站")}</span>
-                  <strong className="tnum shrink-0 font-extrabold text-foreground">{dailyTraffic?.hasSamples ? bytes(dailyTraffic.down) : "—"}</strong>
+                  <strong className="tnum shrink-0 font-extrabold text-foreground">
+                    {dailyTraffic?.hasSamples && dailyTraffic.hasDown !== false ? bytes(dailyTraffic.down) : "—"}
+                  </strong>
                 </div>
               )}
             </div>

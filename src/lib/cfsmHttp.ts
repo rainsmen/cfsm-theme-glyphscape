@@ -1,4 +1,5 @@
 import { isSameOrigin } from './cfsmConfig'
+import { tk } from './i18n'
 
 export const STORAGE_KEYS = {
   JWT_TOKEN: 'jwt_token',
@@ -172,7 +173,7 @@ export async function parseAndHandleResponse<T = unknown>(
     }
     return { data, status: res.status, baseUrl }
   } catch {
-    return { data: undefined, status: res.status, baseUrl }
+    return { data: undefined, error: tk('响应格式异常'), status: res.status, baseUrl }
   }
 }
 

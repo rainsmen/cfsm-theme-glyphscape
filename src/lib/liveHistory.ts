@@ -21,7 +21,7 @@ export const isLiveRange = (hours: number) => hours <= LIVE_MAX_HOURS
  */
 const KEEP_MS = (LIVE_MAX_HOURS * 60 + 5) * 60_000
 
-export type LiveProbe = { id: number; name: string; latency: number | null; loss: number }
+export type LiveProbe = { id: number; name: string; latency: number | null; loss: number | undefined; lossInferred?: boolean }
 
 /** One push's worth of what the charts draw, in the units `mapHistoryToGlyphscape` gives them. */
 export type LiveSample = {
@@ -61,8 +61,10 @@ export function liveSample(node: Node): LiveSample | null {
     const latency = ping === null ? null : Math.max(0, Number(ping))
     if (latency !== null && !Number.isFinite(latency)) return []
     const loss = s[c.lossField]
-    const lossNum = typeof loss === 'number' && Number.isFinite(loss) ? Math.max(0, loss) : latency === null ? 100 : 0
-    return [{ id: c.id, name: c.name, latency, loss: lossNum }]
+    const hasNumericLoss = typeof loss === 'number' && Number.isFinite(loss)
+    const lossNum = hasNumericLoss ? Math.max(0, loss) : latency === null ? 100 : undefined
+    const lossInferred = !hasNumericLoss && latency === null
+    return [{ id: c.id, name: c.name, latency, loss: lossNum, ...(lossInferred ? { lossInferred: true } : {}) }]
   })
   return {
     ts,
@@ -187,7 +189,13 @@ export function withLive(history: MappedHistory, samples: LiveSample[], hours: n
     })
     for (const p of last.probes) {
       probes[p.id] ??= p.name
-      ping.push({ task_id: p.id, ts, latency: p.latency, loss: p.loss > 0 ? p.loss : undefined })
+      ping.push({
+        task_id: p.id,
+        ts,
+        latency: p.latency,
+        ...(p.loss !== undefined ? { loss: p.loss } : {}),
+        ...(p.lossInferred ? { lossInferred: true } : {}),
+      })
     }
   }
 
@@ -205,12 +213,12 @@ export function withLive(history: MappedHistory, samples: LiveSample[], hours: n
   // A row before the range as well, so the lines run on to the plot's left edge.
   const from = end - hours * 3600 - step
   const kept = [...history.ping.filter((p) => p.ts >= from), ...ping]
-  // Each probe's loss over the points drawn, as `mapHistoryToGlyphscape` takes it
-  // over the rows read: a point without one lost nothing.
+  // Each probe's loss over the sampled loss points drawn (missing samples excluded from denominator).
   const sums: Record<string, [number, number]> = {}
   for (const p of kept) {
+    if (typeof p.loss !== 'number' || !Number.isFinite(p.loss)) continue
     const sum = (sums[p.task_id] ??= [0, 0])
-    sum[0] += p.loss ?? 0
+    sum[0] += p.loss
     sum[1]++
   }
   const loss = { ...history.loss }

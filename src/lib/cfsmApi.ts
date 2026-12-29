@@ -7,6 +7,17 @@ import type {
 } from '@/types/cfsm'
 import { getApiBases } from './cfsmConfig'
 import { clearTurnstileCache, httpRequest, setTurnstileToken, type RequestOptions } from './cfsmHttp'
+import { tk } from './i18n'
+
+function isValidSiteConfig(v: unknown): v is SiteConfig {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  const rec = v as Record<string, unknown>
+  return 'is_public' in rec || 'site_title' in rec || 'version' in rec || 'theme_options' in rec
+}
+
+function isValidServersResponse(v: unknown): v is ServersResponse {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v) && Array.isArray((v as ServersResponse).servers))
+}
 
 export const ALLOWED_HISTORY_HOURS = [0.167, 0.5, 1, 6, 12, 24, 48, 96, 168] as const
 export type AllowedHours = (typeof ALLOWED_HISTORY_HOURS)[number]
@@ -61,11 +72,27 @@ export async function loadSiteConfigsOnce(options: RequestOptions = {}): Promise
             includeTurnstileVerified: false,
             timeoutMs: 15000
           })
+          if (!retry.error && !isValidSiteConfig(retry.data)) {
+            return {
+              baseUrl,
+              config: null,
+              error: tk('站点配置格式异常'),
+              status: retry.status
+            }
+          }
           return {
             baseUrl,
             config: retry.data ?? null,
             error: retry.error,
             status: retry.status
+          }
+        }
+        if (!res.error && !isValidSiteConfig(res.data)) {
+          return {
+            baseUrl,
+            config: null,
+            error: tk('站点配置格式异常'),
+            status: res.status
           }
         }
         return {
@@ -104,6 +131,14 @@ export async function verifyTurnstileToken(token: string, options: RequestOption
         timeoutMs: 15000,
         ...options
       })
+      if (!res.error && !isValidSiteConfig(res.data)) {
+        return {
+          baseUrl,
+          config: null,
+          error: tk('站点配置格式异常'),
+          status: res.status
+        }
+      }
       return {
         baseUrl,
         config: res.data ?? null,
@@ -126,10 +161,12 @@ export interface AggregatedServersResult {
 
 export async function fetchAllServers(
   turnstileEnabled: boolean,
-  options: RequestOptions = {}
+  options: RequestOptions = {},
+  targetBases?: string[]
 ): Promise<AggregatedServersResult> {
-  const bases = getApiBases()
-  const multi = bases.length > 1
+  const allBases = getApiBases()
+  const multi = allBases.length > 1
+  const bases = targetBases ?? allBases
   const perBase = await Promise.all(
     bases.map(async (baseUrl) => {
       const res = await httpRequest<ServersResponse>('GET', baseUrl, '/api/servers', undefined, {
@@ -140,6 +177,15 @@ export async function fetchAllServers(
         timeoutMs: 15000,
         ...options
       })
+      if (!res.error && !isValidServersResponse(res.data)) {
+        return {
+          baseUrl,
+          data: null,
+          error: tk('节点列表格式异常'),
+          status: res.status,
+          corsError: res.corsError
+        }
+      }
       return {
         baseUrl,
         data: res.data ?? null,
@@ -152,7 +198,7 @@ export async function fetchAllServers(
 
   const servers: Server[] = []
   for (const item of perBase) {
-    if (!item.data?.servers) continue
+    if (!item.data || !Array.isArray(item.data.servers)) continue
     const siteSysConfig = item.data.sysConfig
     for (const s of item.data.servers) {
       servers.push({

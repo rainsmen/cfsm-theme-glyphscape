@@ -10,6 +10,7 @@ import type {
 } from '@/types/cfsm'
 import type { SiteConfigEntry } from './cfsmApi'
 import { fetchAllServers, fetchServerDetail } from './cfsmApi'
+import { getApiBases } from './cfsmConfig'
 import { CfsmWsManager, mergeServerMetrics, preserveLiveLatencyWindow } from './cfsmWs'
 import { isServerOnline, serverToNode } from './cfsmAdapter'
 import { tk } from './i18n'
@@ -82,6 +83,8 @@ export type Node = {
   month_start: string
   day_rx: number
   day_tx: number
+  hasNativeDailyTraffic?: boolean
+  stale?: boolean
   ipv4Ok: boolean
   ipv6Ok: boolean
   diskIo?: DiskIoMetrics
@@ -203,6 +206,16 @@ export function reuseNodes(previous: Map<string, Node>, next: Node[]): Node[] {
   })
 }
 
+export interface SiteLoadStatus {
+  baseUrl: string
+  ok: boolean
+  error?: string
+  status: number
+  corsError?: boolean
+  updatedAt: number | null
+  stale: boolean
+}
+
 export interface UseCfsmNodesParams {
   ready: boolean
   sites: SiteConfigEntry[]
@@ -235,8 +248,11 @@ export function useCfsmNodes({
   const [error, setError] = useState<string | null>(null)
   /** A live socket the page wants is down (dropped, retrying, refused): what is shown may be stale. */
   const [wsDown, setWsDown] = useState(false)
+  const [siteStatuses, setSiteStatuses] = useState<SiteLoadStatus[]>([])
 
   const serversRef = useRef<Server[]>([])
+  const serversByBaseRef = useRef<Map<string, Server[]>>(new Map())
+  const siteStatusesRef = useRef<Map<string, SiteLoadStatus>>(new Map())
   const previousNodesRef = useRef<Map<string, Node>>(new Map())
   const wsManagerRef = useRef<CfsmWsManager | null>(null)
   const configByBaseRef = useRef<Map<string, SiteConfig | null>>(new Map())
@@ -250,8 +266,10 @@ export function useCfsmNodes({
   const commitServers = useCallback((rawList: Server[]) => {
     serversRef.current = rawList
     const mapped = rawList.map((s) => {
-      const cfg = configByBaseRef.current.get(s._apiBase || '') ?? primaryConfig
-      return serverToNode(s, cfg, cfg?.site_title)
+      const base = s._apiBase || ''
+      const cfg = configByBaseRef.current.get(base) ?? primaryConfig
+      const node = serverToNode(s, cfg, cfg?.site_title)
+      return siteStatusesRef.current.get(base)?.stale ? { ...node, stale: true } : node
     })
     const reused = reuseNodes(previousNodesRef.current, mapped)
     previousNodesRef.current = new Map(reused.map((n) => [n.id, n]))
@@ -288,23 +306,79 @@ export function useCfsmNodes({
     if (serversRef.current.length) commitServers(serversRef.current)
   }, [lang, commitServers])
 
-  const loadSnapshot = useCallback(async () => {
+  const loadSnapshot = useCallback(async (onlyBase?: string) => {
     if (!ready) return null
     const turnstileEnabled = Boolean(primaryConfig?.turnstile_enabled)
-    const { perBase, servers } = await fetchAllServers(turnstileEnabled, {
-      onUnauthorized: onAuthError,
-      onForbidden: onTurnstileError
-    })
-    const firstErr = perBase.find((r) => !r.data && r.error)
-    if (servers.length === 0 && firstErr) {
-      if (firstErr.status !== 401 && firstErr.status !== 403) {
-        setError(firstErr.corsError ? tk('跨域请求被拒绝，请在 Worker 配置 CORS_ALLOWED_ORIGINS') : firstErr.error || tk('加载节点列表失败'))
+    const { perBase, servers } = await fetchAllServers(
+      turnstileEnabled,
+      {
+        onUnauthorized: onAuthError,
+        onForbidden: onTurnstileError
+      },
+      onlyBase ? [onlyBase] : undefined
+    )
+
+    const now = Date.now()
+    for (const r of perBase) {
+      if (r.data && Array.isArray(r.data.servers)) {
+        const prevList = serversByBaseRef.current.get(r.baseUrl) ?? []
+        const prevById = new Map(prevList.map((s) => [s.id, s]))
+        const baseServers = servers
+          .filter((s) => (s._apiBase || '') === r.baseUrl)
+          .map((s) => preserveLiveLatencyWindow(prevById.get(s.id), s))
+        serversByBaseRef.current.set(r.baseUrl, baseServers)
+        siteStatusesRef.current.set(r.baseUrl, {
+          baseUrl: r.baseUrl,
+          ok: true,
+          status: r.status,
+          updatedAt: now,
+          stale: false
+        })
+      } else {
+        const prevStatus = siteStatusesRef.current.get(r.baseUrl)
+        const hadData = serversByBaseRef.current.has(r.baseUrl)
+        siteStatusesRef.current.set(r.baseUrl, {
+          baseUrl: r.baseUrl,
+          ok: false,
+          error: r.corsError
+            ? tk('跨域请求被拒绝，请在 Worker 配置 CORS_ALLOWED_ORIGINS')
+            : r.error || tk('加载节点列表失败'),
+          status: r.status,
+          corsError: r.corsError,
+          updatedAt: prevStatus?.updatedAt ?? null,
+          stale: hadData
+        })
+      }
+    }
+
+    const statuses = getApiBases().map(
+      (baseUrl) =>
+        siteStatusesRef.current.get(baseUrl) ?? {
+          baseUrl,
+          ok: false,
+          status: 0,
+          updatedAt: null,
+          stale: false
+        }
+    )
+    setSiteStatuses(statuses)
+
+    const hasAnyOk = statuses.some((s) => s.ok)
+    if (!hasAnyOk && serversByBaseRef.current.size === 0) {
+      const firstErr = statuses.find((s) => !s.ok && s.error)
+      if (firstErr && firstErr.status !== 401 && firstErr.status !== 403) {
+        setError(firstErr.error || tk('加载节点列表失败'))
       }
       return null
     }
+
     setError(null)
-    const prevByKey = new Map(serversRef.current.map((s) => [`${s._apiBase || ''}\0${s.id}`, s]))
-    const nextServers = servers.map((s) => preserveLiveLatencyWindow(prevByKey.get(`${s._apiBase || ''}\0${s.id}`), s))
+    const nextServers: Server[] = []
+    for (const baseUrl of getApiBases()) {
+      const list = serversByBaseRef.current.get(baseUrl)
+      if (list) nextServers.push(...list)
+    }
+    nextServers.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
     commitServers(nextServers)
     return nextServers
   }, [ready, primaryConfig, onAuthError, onTurnstileError, commitServers])
@@ -350,10 +424,12 @@ export function useCfsmNodes({
     if (singleNodeId) {
       const targetServer = list.find((s) => (s._uid || s.id) === singleNodeId || s.id === singleNodeId)
       if (targetServer) {
+        const base = targetServer._apiBase || ''
+        if (siteStatusesRef.current.get(base)?.ok === false) return
         wsManagerRef.current.start(
           [
             {
-              baseUrl: targetServer._apiBase || '',
+              baseUrl: base,
               scope: 'single',
               ids: [targetServer.id],
               serverId: targetServer.id
@@ -368,6 +444,7 @@ export function useCfsmNodes({
     const grouped = new Map<string, string[]>()
     for (const s of list) {
       const base = s._apiBase || ''
+      if (siteStatusesRef.current.get(base)?.ok === false) continue
       const arr = grouped.get(base) || []
       arr.push(s.id)
       grouped.set(base, arr)
@@ -379,6 +456,8 @@ export function useCfsmNodes({
     }))
     if (targets.length > 0) {
       wsManagerRef.current.start(targets, timeoutMinutes)
+    } else {
+      wsManagerRef.current.stop()
     }
   }, [ready, wsPausedByTimeout, primaryConfig])
 
@@ -414,21 +493,24 @@ export function useCfsmNodes({
     }
   }, [ready, openNodeId, loadSnapshot, startWsForServers])
 
-  // If user opens a direct link #/server/<id> and it needs fresh server detail metadata, fetch /api/server once on route open
+  const openServer = openNodeId && nodes ? nodes.find((n) => n.id === openNodeId || n.rawId === openNodeId) : undefined
+  const openUid = openServer?.id ?? null
+  const openRawId = openServer?.rawId ?? null
+  const openApiBase = openServer?.apiBase ?? ''
+
+  // Fetch /api/server once per route open once the node is resolved (including direct cold-start links).
   useEffect(() => {
-    if (!ready || !openNodeId) return
-    const existing = serversRef.current.find((s) => (s._uid || s.id) === openNodeId || s.id === openNodeId)
-    if (!existing) return
+    if (!ready || !openUid || !openRawId) return
     let cancelled = false
     const turnstileEnabled = Boolean(primaryConfig?.turnstile_enabled)
-    void fetchServerDetail(existing.id, existing._apiBase || '', turnstileEnabled, {
+    void fetchServerDetail(openRawId, openApiBase, turnstileEnabled, {
       onUnauthorized: onAuthError,
       onForbidden: onTurnstileError
     }).then((res) => {
       if (cancelled || !res.data) return
       const fresh = res.data
       const updated = serversRef.current.map((s) => {
-        if ((s._uid || s.id) !== (existing._uid || existing.id)) return s
+        if ((s._uid || s.id) !== openUid) return s
         return mergeServerMetrics(s, fresh)
       })
       commitServers(updated)
@@ -436,7 +518,7 @@ export function useCfsmNodes({
     return () => {
       cancelled = true
     }
-  }, [ready, openNodeId, primaryConfig, onAuthError, onTurnstileError, commitServers])
+  }, [ready, openUid, openRawId, openApiBase, primaryConfig, onAuthError, onTurnstileError, commitServers])
 
   const resumeWs = useCallback(() => {
     wsManagerRef.current?.resumeAfterTimeout()
@@ -459,5 +541,10 @@ export function useCfsmNodes({
     await reloadNow()
   }, [reloadNow])
 
-  return { nodes, error, wsDown, resumeWs, retryWs, reloadNow, retryLoad }
+  const retrySite = useCallback(async (baseUrl: string) => {
+    const loaded = await loadSnapshot(baseUrl)
+    if (loaded) startWsForServers(loaded, openNodeId)
+  }, [loadSnapshot, startWsForServers, openNodeId])
+
+  return { nodes, error, wsDown, siteStatuses, resumeWs, retryWs, reloadNow, retryLoad, retrySite }
 }

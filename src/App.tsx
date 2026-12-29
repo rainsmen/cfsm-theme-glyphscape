@@ -95,18 +95,26 @@ function revealChartsSoon() {
   requestAnimationFrame(look)
 }
 
-function parseHashRoute(): { id: string | null; tab: DetailTab } {
+function parseHashRoute(): { id: string | null; tab: DetailTab; invalid: boolean } {
   const hash = location.hash || ""
   const cleanHash = hash.startsWith("#") ? hash.slice(1) : hash
   const [hashPath, hashQuery] = cleanHash.split("?")
-  const match =
-    hashPath.match(/^\/?server\/([^/?#]+)/) ||
-    hashPath.match(/^\/?node\/([^/?#]+)/) ||
-    location.pathname.match(/^\/(?:server|node)\/([^/?#]+)/)
-  const id = match ? decodeURIComponent(match[1]) : null
+  const hasHashPath = cleanHash.length > 0
+  const match = hasHashPath
+    ? hashPath.match(/^\/?server\/([^/?#]+)/) || hashPath.match(/^\/?node\/([^/?#]+)/)
+    : location.pathname.match(/^\/(?:server|node)\/([^/?#]+)/)
+  let id: string | null = null
+  let invalid = false
+  if (match) {
+    try {
+      id = decodeURIComponent(match[1])
+    } catch {
+      invalid = true
+    }
+  }
   const params = new URLSearchParams(hashQuery || location.search)
   const tab: DetailTab = id !== null && params.get("tab") === "latency" ? "latency" : "resources"
-  return { id, tab }
+  return { id, tab, invalid }
 }
 
 const MOTION = matchMedia("(prefers-reduced-motion: reduce)")
@@ -205,7 +213,7 @@ function useNodeRoute() {
       focus: next === null ? (back ? opened.current : null) : "title",
       charts: next !== null && tab === "latency",
     }
-    const target = { id: next, tab: next === null ? ("resources" as const) : tab }
+    const target = { id: next, tab: next === null ? ("resources" as const) : tab, invalid: false }
     current.current = target
     swapPage(() => setRoute(target))
   }, [])
@@ -215,7 +223,7 @@ function useNodeRoute() {
     if (id === null || current.current.tab === tab) return
     const targetHash = buildHashUrl(id, tab)
     if (location.hash !== targetHash) history.replaceState({}, "", targetHash)
-    const next = { id, tab }
+    const next = { id, tab, invalid: false }
     current.current = next
     setRoute(next)
   }, [])
@@ -225,7 +233,7 @@ function useNodeRoute() {
     if (opening.id !== null && opening.tab === "latency" && scrollY === 0) revealChartsSoon()
   }, [])
 
-  return [route.id, route.tab, go, setTab] as const
+  return [route.id, route.tab, route.invalid, go, setTab] as const
 }
 
 const DARK_MEDIA = matchMedia("(prefers-color-scheme: dark)")
@@ -364,9 +372,9 @@ export default function App() {
   }, [])
 
   const canFetchServers = !configLoading && !configError && !!primaryConfig && !authRequired && !turnstileRequired
-  const [open, detailTab, go, setDetailTab] = useNodeRoute()
+  const [open, detailTab, invalidRoute, go, setDetailTab] = useNodeRoute()
 
-  const { nodes, error, wsDown, resumeWs, retryWs, reloadNow, retryLoad } = useCfsmNodes({
+  const { nodes, error, wsDown, siteStatuses, resumeWs, retryWs, reloadNow, retryLoad, retrySite } = useCfsmNodes({
     ready: canFetchServers,
     sites,
     primaryConfig,
@@ -581,6 +589,8 @@ export default function App() {
   const Detail = detailReady ?? LazyDetail
   const notice = config.notice.trim()
   const adminUrl = getAdminEntryUrl(getApiBases()[0])
+  const failedSites = siteStatuses.filter((s) => !s.ok)
+  const okSitesCount = siteStatuses.length - failedSites.length
 
   return (
     <PingConfig value={pingSettings}>
@@ -674,6 +684,8 @@ export default function App() {
           {canFetchServers && (
             open !== null ? (
               selected ? <NodeHead key={lang} node={selected} onBack={() => go(null)} /> : <div className="h-28" />
+            ) : invalidRoute ? (
+              <div className="h-20" />
             ) : !nodes ? (
               <div className="h-[22rem]" />
             ) : (
@@ -706,6 +718,12 @@ export default function App() {
               dark={dark}
               onVerified={handleTurnstileVerified}
             />
+          ) : invalidRoute ? (
+            <div className="py-10">
+              <EmptyState icon={SearchIcon} title={t("链接无效")} action={{ label: t("返回全部节点"), onClick: () => go(null), icon: BackIcon }}>
+                {t("当前节点地址格式不正确，请返回节点列表重新选择。")}
+              </EmptyState>
+            </div>
           ) : !nodes && error ? (
             <div className="py-10">
               <EmptyState alert title={t("加载节点列表失败")} action={{ label: t("重试"), onClick: () => void retryLoad() }}>
@@ -715,6 +733,35 @@ export default function App() {
           ) : (
             <>
               {error && <p className="text-sm text-destructive">{t(error)}</p>}
+              {nodes && failedSites.length > 0 && (
+                <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3.5 py-2.5 text-xs">
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-medium text-foreground">
+                      {t("已获取 {ok}/{total} 个站点", { ok: okSitesCount, total: siteStatuses.length })}
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                      {failedSites.map((site) => {
+                        const siteLabel = site.baseUrl ? site.baseUrl.replace(/^https?:\/\//, "") : t("当前站点")
+                        return (
+                          <span key={site.baseUrl || "same-origin"} className="inline-flex items-center gap-1.5">
+                            <span>{siteLabel}</span>
+                            <span>·</span>
+                            <span>{t(site.error || tk("加载节点列表失败"))}</span>
+                            {site.stale && <span className="text-warn">({t("保留上次数据，已移出实时汇总")})</span>}
+                            <button
+                              type="button"
+                              onClick={() => void retrySite(site.baseUrl)}
+                              className="cursor-pointer font-medium text-foreground underline underline-offset-2 hover:opacity-80"
+                            >
+                              {t("重试")}
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {open !== null ? (
                 !nodes ? (
